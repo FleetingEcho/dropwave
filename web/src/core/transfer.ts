@@ -98,6 +98,8 @@ export class SendSession {
   #totalBytes: number;
   #started = false;
   #destroyed = false;
+  /** 等待对端 accept 的超时句柄;onAccept / destroy 时撤销 */
+  #acceptTimer: number | null = null;
 
   constructor(
     batchId: string,
@@ -125,12 +127,29 @@ export class SendSession {
       batchId: this.batchId,
       files: this.metas,
     });
+    // PROTOCOL.md §3.4:对方迟迟不 accept/reject 时不能无限挂着,
+    // 否则这个 peer 的发送队列会被永久堵死。300s 留足选目录的时间。
+    this.#acceptTimer = setTimeout(() => {
+      this.#acceptTimer = null;
+      if (!this.#started && !this.#destroyed) {
+        this.#fail("对方一直没有响应(等待超过 5 分钟)");
+      }
+    }, ACCEPT_TIMEOUT_MS) as unknown as number;
+  }
+
+  /** 收到任何 accept/reject/cancel 后都要撤掉超时 */
+  #clearAcceptTimer(): void {
+    if (this.#acceptTimer !== null) {
+      clearTimeout(this.#acceptTimer);
+      this.#acceptTimer = null;
+    }
   }
 
   // ── 来自 ctrl 通道的事件 ──────────────────────────────
 
   onAccept(): void {
     if (this.#started || this.#destroyed) return;
+    this.#clearAcceptTimer();
     this.#started = true;
     this.#prepareChannels();
     this.#worker = newReaderWorker();
@@ -185,6 +204,7 @@ export class SendSession {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#clearAcceptTimer();
     const w = this.#worker;
     this.#worker = null;
     if (w) {

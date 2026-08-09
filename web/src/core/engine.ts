@@ -27,7 +27,14 @@ interface PeerRuntime {
   link: PeerLink | null;
   /** link 未建立前先缓存收到的信令 */
   pendingSignals: Parameters<PeerLink["handleSignal"]>[0][];
+  /**
+   * 发送方向的**活跃**会话。PROTOCOL.md §3.3 规定同一 peer 同一方向
+   * 任意时刻只能有一个活跃批次(帧头只有 fileId,并发会撞车),
+   * 所以这个 Map 最多只有一项。
+   */
   sends: Map<string, SendSession>;
+  /** 等待发送的批次,按入队顺序 */
+  sendQueue: string[];
   recvs: Map<string, ReceiveSession>;
   /** 已收到 offer_files 但用户尚未 accept/reject */
   offers: Map<string, FileMeta[]>;
@@ -141,11 +148,17 @@ class EngineImpl implements Engine {
   cancelBatch(batchId: string): void {
     this.#batches.delete(batchId);
     for (const rt of this.#peers.values()) {
+      // 还在排队里的直接摘掉,不用通知对端 —— 它根本没收到过 offer_files
+      const queuedAt = rt.sendQueue.indexOf(batchId);
+      if (queuedAt >= 0) rt.sendQueue.splice(queuedAt, 1);
+
       const send = rt.sends.get(batchId);
       if (send) {
         rt.link?.sendCtrl({ t: "cancel_batch", batchId });
         send.destroy();
         rt.sends.delete(batchId);
+        // 活跃批次被取消 → 让出通道给队列里的下一批
+        this.#drainSendQueue(rt);
       }
       const recv = rt.recvs.get(batchId);
       if (recv) {
@@ -235,6 +248,7 @@ class EngineImpl implements Engine {
       link: null,
       pendingSignals: [],
       sends: new Map(),
+      sendQueue: [],
       recvs: new Map(),
       offers: new Map(),
     };
@@ -311,6 +325,15 @@ class EngineImpl implements Engine {
     if (!link || !link.ready) return; // 未就绪的 peer 在 onReady 时补发
     if (rt.sends.has(batchId)) return;
     const peerId = rt.peer.id;
+
+    // §3.3:该方向已有活跃批次 → 入队,等前一批走完再发 offer_files。
+    // 注意这只串行化「发送」方向;接收方向独立,双向同时互传不受影响。
+    if (rt.sends.size > 0) {
+      if (!rt.sendQueue.includes(batchId)) rt.sendQueue.push(batchId);
+      this.#emitQueuePositions(rt);
+      return;
+    }
+
     const session = new SendSession(batchId, files, metas, link, {
       onProgress: (sent, total, bps) =>
         this.#emitter.emit("batch:progress", {
@@ -331,14 +354,40 @@ class EngineImpl implements Engine {
       onDone: () => {
         this.#emitter.emit("batch:done", { batchId, peerId });
         rt.sends.delete(batchId);
+        this.#drainSendQueue(rt);
       },
       onFailed: (reason) => {
         this.#emitter.emit("batch:failed", { batchId, peerId, reason });
         rt.sends.delete(batchId);
+        this.#drainSendQueue(rt);
       },
     });
     rt.sends.set(batchId, session);
     session.offer();
+  }
+
+  /** 前一批结束后启动队首。批次可能已被 cancel,跳过即可。 */
+  #drainSendQueue(rt: PeerRuntime): void {
+    if (this.#destroyed) return;
+    while (rt.sends.size === 0 && rt.sendQueue.length > 0) {
+      const next = rt.sendQueue.shift();
+      if (next === undefined) break;
+      const pending = this.#batches.get(next);
+      if (!pending) continue; // 已取消
+      this.#startSend(rt, next, pending.files, pending.metas);
+    }
+    this.#emitQueuePositions(rt);
+  }
+
+  /** 队列变动后重播每个排队批次的位次,UI 据此显示「前面还有 N 个」 */
+  #emitQueuePositions(rt: PeerRuntime): void {
+    rt.sendQueue.forEach((batchId, i) => {
+      this.#emitter.emit("batch:queued", {
+        batchId,
+        peerId: rt.peer.id,
+        position: i + 1,
+      });
+    });
   }
 
   #onCtrl(rt: PeerRuntime, msg: CtrlMsg): void {

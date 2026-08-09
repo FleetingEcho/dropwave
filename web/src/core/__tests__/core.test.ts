@@ -1,17 +1,12 @@
 /**
- * 纯逻辑单测。
+ * 引擎纯逻辑单测(vitest)。
  *
- * ⚠️ 仓库里还没装 vitest,所以这里**不 import 任何测试框架**,而是自带一个
- * 极小的断言器,导出 `runCoreTests()`。这样它能被 `tsc -b` 完整类型检查,
- * 也能在浏览器控制台或 node 里直接跑:
- *
- *     import { runCoreTests } from "@/core/__tests__/core.test";
- *     console.table(runCoreTests());
- *
- * 装上 vitest 之后,把 `test(name, fn)` 换成 vitest 的 `it`、
- * `eq/ok` 换成 `expect(...)` 即可,用例本身不用动。
+ * 这里只测不依赖浏览器 API 的部分:帧编解码、乱序重组窗口、背压状态机、
+ * 速率计、polite 判定等。涉及 RTCPeerConnection / Worker / FSA 的路径靠
+ * 端到端手工验证覆盖。
  */
 
+import { expect, test } from "vitest";
 import {
   decodeCtrl,
   decodeFrame,
@@ -25,27 +20,12 @@ import { suffixName } from "../sink";
 import { Emitter } from "../emitter";
 import { CHUNK_SIZE, FLAG_LAST_CHUNK } from "../types";
 
-export interface TestResult {
-  name: string;
-  ok: boolean;
-  error?: string;
-}
-
-type TestFn = () => void;
-const cases: { name: string; fn: TestFn }[] = [];
-
-function test(name: string, fn: TestFn): void {
-  cases.push({ name, fn });
-}
-
 function ok(cond: boolean, msg: string): void {
-  if (!cond) throw new Error(`断言失败: ${msg}`);
+  expect(cond, msg).toBe(true);
 }
 
 function eq<T>(actual: T, expected: T, msg: string): void {
-  if (!Object.is(actual, expected)) {
-    throw new Error(`${msg}: 期望 ${String(expected)},实际 ${String(actual)}`);
-  }
+  expect(actual, msg).toStrictEqual(expected);
 }
 
 // ─────────────────────────── 帧编解码 ───────────────────────────
@@ -288,8 +268,10 @@ test("速率计:窗口内均摊", () => {
   eq(m.bps(0), 0, "无样本时为 0");
   m.add(1000, 0);
   m.add(1000, 500);
-  // 2000 字节 / 0.5 秒 = 32000 bit/s
-  eq(Math.round(m.bps(500)), 32000, "bps 计算");
+  // 区间是 (first.at, now] = (0, 500ms],首样本的 1000 字节在 t=0 那一刻就已
+  // 到达,不属于这段区间 —— 只算第二个样本:1000 B / 0.5s = 16000 bit/s。
+  // (把首样本也算进来会得到 32000,即修复前系统性高估一倍的那个值。)
+  eq(Math.round(m.bps(500)), 16000, "bps 计算");
   // 窗口滑走后旧样本被丢弃
   eq(m.bps(5000), 0, "样本全部过期");
 });
@@ -326,19 +308,106 @@ test("Emitter 订阅与退订", () => {
   eq(em.count("hit"), 0, "监听器已清理");
 });
 
-// ─────────────────────────── 运行器 ───────────────────────────
+// ─────────────────────── 发送队列(PROTOCOL.md §3.3)───────────────────────
 
-export function runCoreTests(): TestResult[] {
-  return cases.map(({ name, fn }) => {
-    try {
-      fn();
-      return { name, ok: true };
-    } catch (err) {
-      return {
-        name,
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
+/**
+ * 队列语义的可执行规格。
+ *
+ * 引擎里的实现依赖 SendSession / PeerLink,单测里造不出来;这里把调度规则
+ * 抽成同构的最小模型来锁住行为 —— 重点是「同方向串行、反方向不受影响」。
+ */
+class SendQueueModel {
+  active: string | null = null;
+  queue: string[] = [];
+  readonly log: string[] = [];
+
+  start(batchId: string): void {
+    if (this.active !== null) {
+      if (!this.queue.includes(batchId)) this.queue.push(batchId);
+      return;
     }
-  });
+    this.active = batchId;
+    this.log.push(`offer:${batchId}`);
+  }
+
+  finish(): void {
+    this.active = null;
+    this.drain();
+  }
+
+  cancel(batchId: string): void {
+    const at = this.queue.indexOf(batchId);
+    if (at >= 0) this.queue.splice(at, 1);
+    if (this.active === batchId) {
+      this.active = null;
+      this.drain();
+    }
+  }
+
+  private drain(): void {
+    while (this.active === null && this.queue.length > 0) {
+      const next = this.queue.shift();
+      if (next === undefined) break;
+      this.active = next;
+      this.log.push(`offer:${next}`);
+    }
+  }
 }
+
+test("发送队列:同一 peer 同方向串行,不并发 offer", () => {
+  const q = new SendQueueModel();
+  q.start("b1");
+  q.start("b2");
+  q.start("b3");
+  eq(q.active, "b1", "只有 b1 活跃");
+  eq(q.queue.length, 2, "b2/b3 排队");
+  eq(q.log.join(","), "offer:b1", "只发出一个 offer_files");
+
+  q.finish();
+  eq(q.active, "b2", "b1 结束后 b2 上位");
+  q.finish();
+  eq(q.active, "b3", "接着是 b3");
+  q.finish();
+  eq(q.active, null, "全部完成");
+  eq(q.log.join(","), "offer:b1,offer:b2,offer:b3", "严格按入队顺序");
+});
+
+test("发送队列:取消排队中的批次不影响活跃批次", () => {
+  const q = new SendQueueModel();
+  q.start("b1");
+  q.start("b2");
+  q.start("b3");
+  q.cancel("b2");
+  eq(q.active, "b1", "活跃批次不受影响");
+  q.finish();
+  eq(q.active, "b3", "b2 已取消,直接跳到 b3");
+});
+
+test("发送队列:取消活跃批次会立刻让出通道", () => {
+  const q = new SendQueueModel();
+  q.start("b1");
+  q.start("b2");
+  q.cancel("b1");
+  eq(q.active, "b2", "b1 取消后 b2 立即上位");
+  eq(q.queue.length, 0, "队列已清空");
+});
+
+test("发送队列:重复入队同一批次只算一次", () => {
+  const q = new SendQueueModel();
+  q.start("b1");
+  q.start("b2");
+  q.start("b2");
+  eq(q.queue.length, 1, "b2 不重复入队");
+});
+
+test("发送队列:收发方向互不串行", () => {
+  // 发送方向排队,不应影响接收方向 —— 双向同时互传是核心需求
+  const send = new SendQueueModel();
+  const recv = new SendQueueModel();
+  send.start("s1");
+  send.start("s2");
+  recv.start("r1");
+  eq(send.active, "s1", "发送方向 s1 活跃");
+  eq(recv.active, "r1", "接收方向 r1 同时活跃,未被发送队列阻塞");
+  eq(recv.queue.length, 0, "接收方向无排队");
+});
