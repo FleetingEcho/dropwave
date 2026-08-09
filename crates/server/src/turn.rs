@@ -25,6 +25,8 @@ use turn::server::Server;
 use turn::server::config::{ConnConfig, ServerConfig};
 use webrtc_util::vnet::net::Net;
 
+use crate::tcpmux::TcpMuxConn;
+
 /// TURN 运行配置。缺任何一项都视为「不启用 TURN」,只发 STUN。
 #[derive(Debug, Clone)]
 pub struct TurnConfig {
@@ -63,6 +65,18 @@ impl TurnConfig {
 /// 已启动的 TURN 服务,持有句柄以便优雅关闭。
 pub struct TurnServer {
     inner: Server,
+    /// TCP 侧的多路复用 Conn。demux 把 TURN 流量交到这里。
+    tcp_mux: Arc<TcpMuxConn>,
+}
+
+fn relay_generator(cfg: &TurnConfig) -> Box<RelayAddressGeneratorStatic> {
+    Box::new(RelayAddressGeneratorStatic {
+        // 对外公布的地址:客户端会把中继流量发到这里
+        relay_address: cfg.public_ip,
+        // 实际绑定的地址:0.0.0.0 让内核挑端口
+        address: "0.0.0.0".to_owned(),
+        net: Arc::new(Net::new(None)),
+    })
 }
 
 impl TurnServer {
@@ -74,17 +88,21 @@ impl TurnServer {
             .await
             .with_context(|| format!("TURN 无法绑定 {bind}"))?;
 
+        // TCP 侧不自己监听端口 —— 连接由 demux 从复用端口上分流过来。
+        // local_addr 只是报给 TURN 看的,填复用端口即可。
+        let tcp_mux = TcpMuxConn::new(bind);
+
         let server = Server::new(ServerConfig {
-            conn_configs: vec![ConnConfig {
-                conn: Arc::new(socket),
-                relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
-                    // 对外公布的地址:客户端会把中继流量发到这里
-                    relay_address: cfg.public_ip,
-                    // 实际绑定的地址:0.0.0.0 让内核挑端口
-                    address: "0.0.0.0".to_owned(),
-                    net: Arc::new(Net::new(None)),
-                }),
-            }],
+            conn_configs: vec![
+                ConnConfig {
+                    conn: Arc::new(socket),
+                    relay_addr_generator: relay_generator(cfg),
+                },
+                ConnConfig {
+                    conn: tcp_mux.clone(),
+                    relay_addr_generator: relay_generator(cfg),
+                },
+            ],
             realm: cfg.realm.clone(),
             auth_handler: Arc::new(LongTermAuthHandler::new(cfg.secret.clone())),
             channel_bind_timeout: Duration::from_secs(600),
@@ -94,12 +112,20 @@ impl TurnServer {
         .context("TURN 服务启动失败")?;
 
         tracing::info!(
-            port = cfg.port,
+            udp_port = cfg.port,
             public_ip = %cfg.public_ip,
             realm = %cfg.realm,
-            "TURN 中继已启动(UDP)"
+            "TURN 中继已启动(UDP + 复用端口上的 TCP)"
         );
-        Ok(Self { inner: server })
+        Ok(Self {
+            inner: server,
+            tcp_mux,
+        })
+    }
+
+    /// 交给 demux,用于把分流出来的 TURN/TCP 连接喂进来。
+    pub fn tcp_mux(&self) -> Arc<TcpMuxConn> {
+        self.tcp_mux.clone()
     }
 
     pub async fn shutdown(self) {

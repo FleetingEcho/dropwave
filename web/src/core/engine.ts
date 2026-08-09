@@ -308,8 +308,18 @@ class EngineImpl implements Engine {
     rt.link = null;
   }
 
+  /**
+   * 拆掉全部 peer 连接。
+   *
+   * 必须逐个 emit `peer:left` —— 只 dispose 不发事件的话,UI 那边这些 peer
+   * 会一直挂在列表里(重连重入房、或换房间时就会看到幽灵设备)。
+   */
   #teardownPeers(): void {
-    for (const rt of this.#peers.values()) this.#disposePeer(rt);
+    for (const rt of this.#peers.values()) {
+      const id = rt.peer.id;
+      this.#disposePeer(rt);
+      this.#emitter.emit("peer:left", { id });
+    }
     this.#peers.clear();
   }
 

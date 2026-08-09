@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use dropwave::{AppState, Hub, TurnConfig, app, turn::TurnServer};
+use dropwave::{AppState, Hub, TurnConfig, app, demux, turn::TurnServer};
 use tracing_subscriber::EnvFilter;
 
 /// 默认监听地址。
@@ -60,18 +60,14 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("DropWave 已启动,监听 http://{local}");
 
     let state = AppState::new(hub, advertised_turn);
-    let result = axum::serve(
-        listener,
-        app(state).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await;
+    // 同一端口上按首字节分流 HTTP 与 TURN/TCP —— 企业防火墙只需放行这一个端口
+    let tcp_mux = turn_server.as_ref().map(|s| s.tcp_mux());
+    demux::serve(listener, app(state), tcp_mux, Box::pin(shutdown_signal())).await;
 
     sweeper.abort();
     if let Some(srv) = turn_server {
         srv.shutdown().await;
     }
-    result.context("HTTP 服务异常退出")?;
     tracing::info!("已优雅关闭");
     Ok(())
 }

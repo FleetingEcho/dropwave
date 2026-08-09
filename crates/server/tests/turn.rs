@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use dropwave::TurnConfig;
 use dropwave::ice::ice_servers;
+use dropwave::tcpmux::TcpMuxConn;
 use dropwave::turn::TurnServer;
 use tokio::net::UdpSocket;
 use turn::client::{Client, ClientConfig};
@@ -161,4 +162,107 @@ fn turn_url_parses_as_socket_addr() {
     let cfg = cfg_with(3478);
     let addr: SocketAddr = format!("{}:{}", cfg.public_ip, cfg.port).parse().unwrap();
     assert_eq!(addr.port(), 3478);
+}
+
+/// demux 后的 TURN over TCP:客户端从**复用端口**连过去,
+/// 服务器按首字节把它认成 TURN 并交给中继,应能正常申请分配。
+///
+/// 这是「公司 VPN 只放行 443」场景的核心路径 —— UDP 全封时唯一能走的通路。
+#[tokio::test]
+async fn allocates_over_tcp_through_demux() {
+    use dropwave::{AppState, Hub, app, demux};
+    use std::sync::Arc;
+    use tokio::net::{TcpListener, TcpStream};
+    use turn::client::{Client, ClientConfig};
+
+    let udp_port = free_port().await;
+    let cfg = cfg_with(udp_port);
+    let server = TurnServer::start(&cfg).await.expect("TURN 应能启动");
+
+    // 复用端口:同时跑 HTTP 和 TURN/TCP
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mux_addr = listener.local_addr().unwrap();
+    let hub = Arc::new(Hub::new());
+    let state = AppState::new(hub, Some(cfg.clone()));
+    let mux = server.tcp_mux();
+    tokio::spawn(async move {
+        demux::serve(
+            listener,
+            app(state),
+            Some(mux),
+            Box::pin(std::future::pending::<()>()),
+        )
+        .await;
+    });
+
+    // 用同一套签发路径拿凭据
+    let servers = ice_servers(Some(&cfg));
+    let turn_entry = servers
+        .iter()
+        .find(|s| s.urls.iter().any(|u| u.starts_with("turn:")))
+        .unwrap();
+
+    // 关键:走 TCP 连到复用端口,而不是 UDP 端口。
+    // turn crate 的客户端只支持 UDP,这里复用我们自己的 TcpMuxConn 当客户端侧
+    // 适配器 —— 单条连接、send_to(服务器地址) 写、recv_from 读,语义正好对上。
+    let tcp = TcpStream::connect(mux_addr).await.expect("TCP 连接失败");
+    let local = tcp.local_addr().unwrap();
+    let (r, w) = tcp.into_split();
+    let conn = TcpMuxConn::new(local);
+    conn.attach(mux_addr, r, w).await;
+
+    let client = Client::new(ClientConfig {
+        stun_serv_addr: String::new(),
+        turn_serv_addr: mux_addr.to_string(),
+        username: turn_entry.username.clone().unwrap(),
+        password: turn_entry.credential.clone().unwrap(),
+        realm: cfg.realm.clone(),
+        software: "dropwave-test".to_string(),
+        rto_in_ms: 200,
+        conn,
+        vnet: None,
+    })
+    .await
+    .expect("客户端创建失败");
+
+    client.listen().await.expect("listen 失败");
+    let relay = tokio::time::timeout(Duration::from_secs(10), client.allocate())
+        .await
+        .expect("TCP 通道上 allocate 超时")
+        .expect("TCP 通道上 allocate 失败");
+    assert!(relay.local_addr().unwrap().port() > 0);
+
+    client.close().await.ok();
+    server.shutdown().await;
+}
+
+/// 同一个端口上 HTTP 必须照常工作 —— 分流不能把网站弄挂。
+#[tokio::test]
+async fn http_still_works_on_muxed_port() {
+    use dropwave::{AppState, Hub, app, demux};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = AppState::new(Arc::new(Hub::new()), None);
+    tokio::spawn(async move {
+        demux::serve(
+            listener,
+            app(state),
+            None,
+            Box::pin(std::future::pending::<()>()),
+        )
+        .await;
+    });
+
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).await.unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200"), "实际响应: {resp}");
+    assert!(resp.ends_with("ok"), "healthz 应返回 ok,实际: {resp}");
 }

@@ -104,8 +104,22 @@ export const useUiStore = create<UiState>((set) => ({
   beginJoin: () => set({ phase: "connecting", pending: "join", fault: null }),
   cancelPending: () => set({ phase: "landing", pending: null }),
 
+  // 进房间必须清空上一个房间残留的状态 —— peers / 传输记录 / 消息 / 待确认
+  // 都是房间作用域的。不清的话,在同一标签页里换房间会看到上一轮的传输记录,
+  // 和一个永远「已断开」的幽灵设备。
   roomJoined: (room, self) =>
-    set({ phase: "room", pending: null, room, self, fault: null }),
+    set({
+      phase: "room",
+      pending: null,
+      room,
+      self,
+      fault: null,
+      peers: [],
+      peerStates: {},
+      transfers: [],
+      offers: [],
+      messages: [],
+    }),
 
   roomFailed: (fault) => set({ phase: "landing", pending: null, fault }),
 
