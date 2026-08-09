@@ -37,7 +37,7 @@
 | `peer_joined` | `{ peer: Peer }` | 有新成员进入 |
 | `peer_left` | `{ id: PeerId }` | 成员离开 |
 | `signal` | `{ from: PeerId, data: unknown }` | 转发自其他 peer |
-| `ice_servers` | `{ servers: RTCIceServer[] }` | 连接建立后立即下发一次,含短时效 TURN 凭据 |
+| `ice_servers` | `{ servers: RTCIceServer[] }` | 连接建立后立即下发一次。P1 阶段只含公共 STUN,`username` / `credential` **不存在**;P5 接入 TURN 后才会带短时效凭据。客户端不得假设这两个字段存在 |
 | `error` | `{ code: ErrorCode, message: string }` | 见 §1.5 |
 | `pong` | `{}` | — |
 
@@ -75,8 +75,22 @@ interface RTCIceServer {
 - 房间码:6 位,字母表 `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`
 - 房间人数上限:**8**
 - 房间 TTL:**15 分钟**无活动后回收
-- `signal.data` 完全不透明,服务器仅做大小校验(≤ 64 KiB)
+- `signal.data` 完全不透明,服务器仅做大小校验
 - 全部状态在内存,不落盘
+
+### 1.7 边界情形(P1 实现期补充定义)
+
+以下情形初版协议未定义,现予钉死。**实现方不得自行发挥。**
+
+| 情形 | 约定行为 |
+|---|---|
+| `join_room` 传入小写房间码 | 服务器 `trim()` + 转大写后匹配。**用户可以输小写。** |
+| `signal.to` 指向自己 | 回 `peer_not_found` |
+| 未加入房间就发 `signal` | 回 `peer_not_found`(注:语义不够精确,P5 时再考虑引入 `not_in_room`,届时需同步更新 `types.ts` 的 `ErrorCode`) |
+| `data` 的 64 KiB 上限怎么量 | 按 **`data` 子树序列化后的字节数**计,不含 `{"t":"signal","to":...}` 信封 |
+| 已在房间中再次 `create_room` / `join_room` | 视为**先隐式 leave 再执行**。其余成员会收到 `peer_left`,再收到 `peer_joined` |
+| `leave_room` 的回执 | **无回执**,静默成功。客户端不要等待响应 |
+| `PeerId` 的生存期 | **绑定 WebSocket 连接,而非房间**。同一连接上 leave→rejoin,`PeerId` 不变。⚠️ 这直接影响 §2 的 polite 判定,双方必须按此假设实现 |
 
 ---
 
