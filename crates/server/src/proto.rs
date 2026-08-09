@@ -228,7 +228,7 @@ mod tests {
             json!("room_full")
         );
         let v = serde_json::to_value(ServerMsg::IceServers {
-            servers: crate::ice::ice_servers(),
+            servers: crate::ice::ice_servers(None),
         })
         .unwrap();
         assert_eq!(v["t"], "ice_servers");

@@ -8,6 +8,7 @@ pub mod ice;
 pub mod proto;
 pub mod room;
 pub mod signaling;
+pub mod turn;
 
 use std::sync::Arc;
 
@@ -16,6 +17,22 @@ use axum::routing::get;
 use tower_http::compression::CompressionLayer;
 
 pub use room::Hub;
+pub use turn::TurnConfig;
+
+/// 全局共享状态。
+///
+/// 房间管理(`hub`)和网络配置(`turn`)是两件事,不塞进 Hub。
+pub struct AppState {
+    pub hub: Arc<Hub>,
+    /// None 表示未启用 TURN,只下发 STUN
+    pub turn: Option<TurnConfig>,
+}
+
+impl AppState {
+    pub fn new(hub: Arc<Hub>, turn: Option<TurnConfig>) -> Arc<Self> {
+        Arc::new(Self { hub, turn })
+    }
+}
 
 /// 构建完整的应用路由(PROTOCOL.md §7)。
 ///
@@ -24,7 +41,7 @@ pub use room::Hub;
 /// | GET | `/healthz` | 健康检查 |
 /// | GET | `/ws` | WebSocket 信令升级 |
 /// | GET | `/*` | 嵌入的 SPA,未匹配回落 index.html |
-pub fn app(hub: Arc<Hub>) -> Router {
+pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(signaling::healthz))
         .route("/ws", get(signaling::ws_handler))
@@ -32,5 +49,5 @@ pub fn app(hub: Arc<Hub>) -> Router {
         .fallback(get(assets::serve))
         // br 压缩即可,不做构建期预压缩
         .layer(CompressionLayer::new().br(true))
-        .with_state(hub)
+        .with_state(state)
 }

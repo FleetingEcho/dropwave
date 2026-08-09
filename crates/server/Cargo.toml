@@ -27,7 +27,11 @@ tokio = { version = "1.53.1", features = ["full"] }
 tower-http = { version = "0.7.0", features = ["fs", "compression-br", "set-header", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+turn = "0.17.2"
 uuid = { version = "1.24.0", features = ["v4", "fast-rng"] }
+webrtc-util = "0.17.2"
 
 [dev-dependencies]
 tokio-tungstenite = "0.30.0"
+turn = "0.17.2"
+webrtc-util = "0.17.2"

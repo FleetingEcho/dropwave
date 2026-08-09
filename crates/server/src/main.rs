@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use dropwave::{Hub, app};
+use dropwave::{AppState, Hub, TurnConfig, app, turn::TurnServer};
 use tracing_subscriber::EnvFilter;
 
 /// 默认监听地址。
@@ -27,20 +27,50 @@ async fn main() -> anyhow::Result<()> {
     // 后台 TTL 回收任务
     let sweeper = hub.spawn_sweeper();
 
+    // TURN 是可选的:没配密钥/公网 IP 就只发 STUN,本地开发照常能跑
+    let turn_cfg = TurnConfig::from_env();
+    let turn_server = match turn_cfg.as_ref() {
+        Some(cfg) => match TurnServer::start(cfg).await {
+            Ok(srv) => Some(srv),
+            Err(err) => {
+                // 中继起不来不该拖垮整个服务 —— 直连仍然可用
+                tracing::error!(error = %err, "TURN 启动失败,降级为纯 STUN");
+                None
+            }
+        },
+        None => {
+            tracing::info!(
+                "未配置 TURN(需 DROPWAVE_TURN_SECRET + DROPWAVE_PUBLIC_IP),\
+                 严格 NAT 环境下可能无法连通"
+            );
+            None
+        }
+    };
+    // TURN 启动失败时不下发 turn: 地址,免得客户端白等一轮 ICE
+    let advertised_turn = if turn_server.is_some() {
+        turn_cfg
+    } else {
+        None
+    };
+
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("无法监听 {addr}"))?;
     let local = listener.local_addr().unwrap_or(addr);
     tracing::info!("DropWave 已启动,监听 http://{local}");
 
+    let state = AppState::new(hub, advertised_turn);
     let result = axum::serve(
         listener,
-        app(hub).into_make_service_with_connect_info::<SocketAddr>(),
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await;
 
     sweeper.abort();
+    if let Some(srv) = turn_server {
+        srv.shutdown().await;
+    }
     result.context("HTTP 服务异常退出")?;
     tracing::info!("已优雅关闭");
     Ok(())

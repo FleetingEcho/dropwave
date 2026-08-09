@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dropwave::{Hub, app};
+use dropwave::{AppState, Hub, app};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -30,7 +30,7 @@ async fn spawn_server() -> SocketAddr {
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
-            app(hub).into_make_service_with_connect_info::<SocketAddr>(),
+            app(AppState::new(hub, None)).into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await;
     });

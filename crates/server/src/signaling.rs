@@ -16,6 +16,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use futures::{SinkExt, StreamExt};
 
+use crate::AppState;
 use crate::ice;
 use crate::proto::{ClientMsg, DeviceKind, ErrorCode, Peer, ServerMsg, valid_name};
 use crate::room::{Hub, MAX_SIGNAL_BYTES, mask};
@@ -30,13 +31,13 @@ const IDLE_TICK: Duration = Duration::from_secs(5);
 /// `GET /ws` —— 升级为 WebSocket。
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
-    State(hub): State<Arc<Hub>>,
+    State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
     let ip = client_ip(&headers, addr);
     ws.on_upgrade(move |socket| async move {
-        if let Err(err) = run(socket, hub, ip).await {
+        if let Err(err) = run(socket, state, ip).await {
             tracing::debug!(%err, "连接结束");
         }
     })
@@ -72,7 +73,8 @@ impl Session {
     }
 }
 
-async fn run(socket: WebSocket, hub: Arc<Hub>, ip: IpAddr) -> anyhow::Result<()> {
+async fn run(socket: WebSocket, state: Arc<AppState>, ip: IpAddr) -> anyhow::Result<()> {
+    let hub = state.hub.clone();
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
 
@@ -96,7 +98,7 @@ async fn run(socket: WebSocket, hub: Arc<Hub>, ip: IpAddr) -> anyhow::Result<()>
     send(
         &tx,
         &ServerMsg::IceServers {
-            servers: ice::ice_servers(),
+            servers: ice::ice_servers(state.turn.as_ref()),
         },
     );
 
