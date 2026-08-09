@@ -82,8 +82,7 @@ export type ServerMsg =
 
 export type SignalData =
   | { kind: "description"; description: RTCSessionDescriptionInit }
-  | { kind: "candidate"; candidate: RTCIceCandidateInit | null }
-  | { kind: "hello"; polite: boolean };
+  | { kind: "candidate"; candidate: RTCIceCandidateInit | null };
 
 // ─────────────────────────── 控制通道消息 ───────────────────────────
 
@@ -92,10 +91,10 @@ export type CtrlMsg =
   | { t: "accept_batch"; batchId: string }
   | { t: "reject_batch"; batchId: string; reason?: string }
   | { t: "cancel_batch"; batchId: string }
-  | { t: "file_start"; fileId: number }
-  | { t: "file_complete"; fileId: number; hash: string }
-  | { t: "file_verified"; fileId: number }
-  | { t: "file_failed"; fileId: number; reason: string }
+  | { t: "file_start"; batchId: string; fileId: number }
+  | { t: "file_complete"; batchId: string; fileId: number; hash: string }
+  | { t: "file_verified"; batchId: string; fileId: number }
+  | { t: "file_failed"; batchId: string; fileId: number; reason: string }
   | { t: "batch_complete"; batchId: string }
   | { t: "text"; id: string; body: string; at: number }
   | { t: "ping" }
@@ -133,6 +132,11 @@ export interface EngineEvents {
   };
   "batch:done": { batchId: string; peerId: PeerId };
   "batch:failed": { batchId: string; peerId: PeerId; reason: string };
+  /**
+   * 该 peer 的发送方向上批次正在排队(PROTOCOL.md §3.3)。
+   * `position` 从 1 起数,1 = 前面还有 1 个活跃批次。position 变化会重新发。
+   */
+  "batch:queued": { batchId: string; peerId: PeerId; position: number };
 
   "file:progress": {
     batchId: string;

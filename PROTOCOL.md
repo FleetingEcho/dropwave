@@ -101,9 +101,11 @@ interface RTCIceServer {
 ```ts
 type SignalData =
   | { kind: "description"; description: RTCSessionDescriptionInit }
-  | { kind: "candidate";   candidate: RTCIceCandidateInit | null }
-  | { kind: "hello";       polite: boolean };
+  | { kind: "candidate";   candidate: RTCIceCandidateInit | null };
 ```
+
+> 初版曾有 `{ kind: "hello"; polite: boolean }`。既然 polite 由双方各自从 `PeerId` 独立推导,
+> 它是纯冗余,已删除。**不要重新引入。**
 
 **礼貌方判定**:比较双方 `PeerId` 的字典序,**较小者为 polite**。双方各自独立计算,无需协商。
 
@@ -126,10 +128,10 @@ type CtrlMsg =
   | { t: "cancel_batch"; batchId: string }
 
   // ── 传输过程 ──
-  | { t: "file_start";    fileId: number }
-  | { t: "file_complete"; fileId: number; hash: string }   // 发送方声明 BLAKE3
-  | { t: "file_verified"; fileId: number }                 // 接收方校验通过
-  | { t: "file_failed";   fileId: number; reason: string } // 校验失败,请求重传
+  | { t: "file_start";    batchId: string; fileId: number }
+  | { t: "file_complete"; batchId: string; fileId: number; hash: string }   // 发送方声明 BLAKE3
+  | { t: "file_verified"; batchId: string; fileId: number }                 // 接收方校验通过
+  | { t: "file_failed";   batchId: string; fileId: number; reason: string } // 校验失败,请求重传
   | { t: "batch_complete"; batchId: string }
 
   // ── 文本消息 ──
@@ -168,6 +170,31 @@ interface FileMeta {
   │                  ⋮  (下一个文件)             │
   ├── batch_complete(batchId) ────────────────► │
 ```
+
+### 3.3 批次并发规则(重要)
+
+二进制帧头只有 `fileId`,**不含 batchId**。若同一 peer 同一方向上并发两个批次,`fileId` 会从 0 重复,帧无法归属。
+
+因此规定:
+
+> **同一 peer、同一方向,任意时刻只能有一个活跃批次。**
+
+- 发送方在本地排队:前一批次收到 `batch_complete` 或失败/取消之前,后续批次不发 `offer_files`,只在 UI 上显示「排队中」
+- 收发是两个独立方向,**互不影响** —— 双向同时互传是支持的,这正是 Perfect Negotiation 要保障的场景
+- 文字消息走控制通道,不受批次队列阻塞
+- 4 条数据通道是**单个批次内部**的并行手段,不是批次间的并行手段
+
+这样帧头保持 12 字节不变。若将来确需批次并发,应从 `flags` 的保留位里切出批次序号,而不是加宽帧头。
+
+### 3.4 边界情形
+
+| 情形 | 约定行为 |
+|---|---|
+| 空文件(`size = 0`) | `chunks = 0`,不发任何数据帧。接收方在 `received >= chunks`(0 ≥ 0 立即成立)时即视为收齐,BLAKE3 空串哈希两侧一致 |
+| `file_failed` 后的重传 | 重传**整个文件**(不做分片级重传)。同一文件最多重传 **2 次**,仍失败则整个批次 `batch:failed` |
+| 接收方迟迟不 `accept_batch` / `reject_batch` | 发送方等待上限 **300 秒**(留足用户选目录的时间),超时按 `reject_batch` 处理并释放资源 |
+| `batch_complete` 的发送时机 | 由发送方在**全部文件都收到 `file_verified` 之后**发出。不是最后一个文件 verified 就立刻发 |
+| 收到未知 `fileId` 的帧或控制消息 | 丢弃并记警告,不断连 |
 
 ---
 
