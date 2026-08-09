@@ -32,6 +32,24 @@ export interface Peer {
   kind: DeviceKind;
 }
 
+/**
+ * 房间传输模式(PROTOCOL.md §8)。房间级,不是用户级。
+ *
+ * - `direct` —— P2P 直连,文件不经服务器,DTLS 端到端加密
+ * - `relay`  —— 上传中转,文件**落服务器磁盘且是明文**,房间销毁时删除
+ */
+export type RoomMode = "direct" | "relay";
+
+/** 上传模式下服务器持有的一个文件 */
+export interface RelayFile {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  from: PeerId;
+  at: number;
+}
+
 export interface FileMeta {
   id: number;
   name: string;
@@ -53,6 +71,8 @@ export type PeerState =
 
 export type ErrorCode =
   | "room_not_found"
+  | "quota_exceeded"
+  | "forbidden"
   | "room_full"
   | "rate_limited"
   | "bad_request"
@@ -69,14 +89,28 @@ export type ClientMsg =
   | { t: "join_room"; room: string; name: string; kind: DeviceKind }
   | { t: "leave_room" }
   | { t: "signal"; to: PeerId; data: SignalData }
+  | { t: "set_mode"; mode: RoomMode }
   | { t: "ping" };
 
 export type ServerMsg =
-  | { t: "joined"; room: string; self: Peer; peers: Peer[] }
+  | {
+      t: "joined";
+      room: string;
+      self: Peer;
+      peers: Peer[];
+      mode: RoomMode;
+      /** 已上传的文件,后加入者也能下载 */
+      files: RelayFile[];
+      /** 该连接的上传/下载凭据,断开即失效 */
+      token: string;
+    }
   | { t: "peer_joined"; peer: Peer }
   | { t: "peer_left"; id: PeerId }
   | { t: "signal"; from: PeerId; data: SignalData }
   | { t: "ice_servers"; servers: IceServer[] }
+  | { t: "mode_changed"; mode: RoomMode; by: PeerId }
+  | { t: "relay_file_added"; file: RelayFile }
+  | { t: "relay_file_removed"; id: string }
   | { t: "error"; code: ErrorCode; message: string }
   | { t: "pong" };
 
@@ -147,6 +181,14 @@ export interface EngineEvents {
   };
 
   "text:received": { from: PeerId; id: string; body: string; at: number };
+
+  // ── 上传模式(PROTOCOL.md §8)──
+  "mode:changed": { mode: RoomMode; by: PeerId };
+  /** 上传进度,同样节流到 PROGRESS_HZ */
+  "relay:progress": { uploadId: string; sent: number; total: number; bps: number };
+  "relay:added": { file: RelayFile };
+  "relay:removed": { id: string };
+  "relay:failed": { uploadId: string; reason: string };
 }
 
 export type Unsubscribe = () => void;
@@ -163,6 +205,21 @@ export interface Engine {
   cancelBatch(batchId: string): void;
 
   sendText(body: string): void;
+
+  // ── 上传模式 ──
+  /** 切换房间模式,广播给全体 */
+  setMode(mode: RoomMode): void;
+  /**
+   * 上传一个文件到服务器(仅 relay 模式)。返回本地 uploadId 用于跟踪进度。
+   * 完成后服务器会广播 `relay:added`。
+   */
+  uploadFile(file: File): string;
+  /** 取消进行中的上传 */
+  cancelUpload(uploadId: string): void;
+  /** 删除已上传的文件(仅上传者本人) */
+  removeRelayFile(id: string): void;
+  /** 构造下载链接(带 token),供 <a download> 使用 */
+  relayDownloadUrl(id: string): string;
 
   on<K extends keyof EngineEvents>(
     e: K,

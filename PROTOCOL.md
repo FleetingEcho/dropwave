@@ -318,4 +318,148 @@ export interface FileSink {
 | `GET` | `/assets/*` | 静态资源,brotli 预压缩 |
 | `GET` | `/ws` | WebSocket 信令升级 |
 | `GET` | `/healthz` | `200 "ok"` |
+| `POST` | `/api/rooms/{code}/files` | 上传(仅上传模式),见 §8.5 |
+| `GET` | `/api/rooms/{code}/files/{id}` | 下载,见 §8.5 |
+| `DELETE` | `/api/rooms/{code}/files/{id}` | 删除,见 §8.5 |
 | `GET` | `/*` | SPA fallback → `index.html` |
+
+---
+
+## 8. 上传模式(中转)
+
+### 8.1 为什么有这个模式
+
+直连模式在企业 VPN / 严格防火墙下会失败,而完整的 TURN over TLS 方案要求
+独占 443 端口 —— 部署环境不具备。上传模式用服务器中转换取「一定能用」。
+
+**两种模式的取舍必须对用户如实呈现:**
+
+| | 直连模式 | 上传模式 |
+|---|---|---|
+| 文件是否经过服务器 | 否 | **是,落磁盘** |
+| 服务器能否看到内容 | 否(DTLS 端到端) | **能,是明文** |
+| VPN / 严格防火墙 | 可能失败 | 可用 |
+| 速度 | 受限于两端直连带宽 | 受限于服务器带宽 |
+| 文件保留 | 不适用 | 房间销毁时立即删除 |
+
+> ⚠️ 「零存储」「服务器只看到密文」这类文案**只对直连模式成立**,
+> UI 上不得笼统宣称。
+
+### 8.2 模式是房间级的
+
+模式必须双方一致,否则一端在等 P2P、另一端在等上传。因此:
+
+- 模式属于**房间**,不属于单个用户
+- 房间内任何成员都可以切换,服务器广播给全体
+- 切换时正在进行的传输一律取消(不做跨模式续传)
+- 默认 `direct`
+
+### 8.3 信令扩展
+
+**客户端 → 服务器**
+
+| `t` | 载荷 | 说明 |
+|---|---|---|
+| `set_mode` | `{ mode: RoomMode }` | 切换房间模式 |
+
+**服务器 → 客户端**
+
+| `t` | 载荷 | 说明 |
+|---|---|---|
+| `mode_changed` | `{ mode: RoomMode, by: PeerId }` | 模式已切换 |
+| `relay_file_added` | `{ file: RelayFile }` | 有人上传完一个文件 |
+| `relay_file_removed` | `{ id: string }` | 文件被删除(上传者撤回) |
+
+```ts
+type RoomMode = "direct" | "relay";
+
+interface RelayFile {
+  id:       string;   // 服务器生成
+  name:     string;
+  size:     number;
+  mime:     string;
+  from:     PeerId;   // 上传者
+  at:       number;   // 上传完成时间戳
+}
+```
+
+`joined` 消息追加两个字段:
+
+```ts
+{ t: "joined"; room: string; self: Peer; peers: Peer[];
+  mode: RoomMode;        // 房间当前模式
+  files: RelayFile[];    // 已上传的文件(后加入的人也能下载)
+  token: string; }       // 该连接的上传/下载凭据,见 §8.4
+```
+
+### 8.4 鉴权
+
+上传下载走 HTTP,脱离了 WebSocket,因此需要凭据:
+
+- 服务器在 `joined` 时为该连接签发一个 **32 字符随机 token**
+- token 与「房间 + peer」绑定,连接断开即失效
+- 上传:`X-Dropwave-Token` 请求头
+- 下载:`?token=` 查询参数(`<a download>` 无法自定义请求头)
+
+token 无效或房间不匹配 → `403`。
+
+### 8.5 HTTP 接口
+
+**上传**
+
+```
+POST /api/rooms/{code}/files
+X-Dropwave-Token: <token>
+X-Dropwave-Filename: <URL 编码的文件名>
+X-Dropwave-Mime: <MIME 类型>
+Content-Length: <字节数>
+
+<原始字节流>
+```
+
+- 请求体是**裸字节流**,不是 multipart —— 避免额外编解码开销
+- 服务器**流式写盘**,任何时候都不把整个文件读进内存(服务器内存有限)
+- 成功 → `200 { "id": "...", "name": "...", "size": 123 }`,并向房间广播 `relay_file_added`
+
+**下载**
+
+```
+GET /api/rooms/{code}/files/{id}?token=<token>
+```
+
+- 流式回传,带 `Content-Length`、`Content-Disposition: attachment; filename*=UTF-8''...`
+- 支持 `Range` 请求(断点续传 / 大文件)
+
+**删除**
+
+```
+DELETE /api/rooms/{code}/files/{id}
+X-Dropwave-Token: <token>
+```
+
+只有上传者本人可删。成功后广播 `relay_file_removed`。
+
+### 8.6 配额(服务器资源有限,必须硬限制)
+
+| 环境变量 | 默认 | 含义 |
+|---|---|---|
+| `DROPWAVE_UPLOAD_DIR` | `./data/uploads` | 落盘目录 |
+| `DROPWAVE_MAX_FILE` | 2 GiB | 单文件上限 |
+| `DROPWAVE_MAX_ROOM` | 4 GiB | 单房间总量上限 |
+| `DROPWAVE_MAX_TOTAL` | 20 GiB | 全局磁盘上限 |
+
+超限返回 `413`,响应体说明是哪一项超了。**上传过程中**超限也要立即中断并删除半截文件,不能等写完再判断。
+
+### 8.7 清理(不能有残留)
+
+删除时机,缺一不可:
+
+1. **房间销毁时** —— 最后一人离开、或 15 分钟 TTL 到期
+2. **上传者主动删除** —— `DELETE` 接口
+3. **进程启动时** —— 清空整个上传目录。上一次进程崩溃留下的孤儿文件只能在这里回收
+4. **上传失败 / 连接中断** —— 删除写了一半的临时文件
+
+文件名一律用服务器生成的随机 id,**绝不使用客户端提供的文件名做路径** ——
+原始文件名只存在内存里的元数据中,随房间一起消失。
+
+---
