@@ -80,9 +80,13 @@ const STATUS_ICON = {
 export function TransferRow({
   entry,
   onCancel,
+  onDismiss,
 }: {
   entry: TransferEntry;
+  /** 中断进行中的批次 */
   onCancel?: (batchId: string) => void;
+  /** 把已结束(成功或失败)的条目从列表里抹掉 */
+  onDismiss?: (batchId: string) => void;
 }) {
   const { barRef, percentRef, speedRef, etaRef } = useLiveProgress(
     entry.batchId,
@@ -172,16 +176,29 @@ export function TransferRow({
               </>
             )}
 
-            {running && onCancel && (
-              <button
-                type="button"
-                onClick={() => onCancel(entry.batchId)}
-                className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-faint transition-colors hover:bg-surface-2 hover:text-fg"
-              >
-                <X className="size-3" />
-                取消
-              </button>
-            )}
+            {/* 进行中 → 中断;已结束 → 从列表移除。两者互斥,位置一致。 */}
+            {running
+              ? onCancel && (
+                  <button
+                    type="button"
+                    onClick={() => onCancel(entry.batchId)}
+                    className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-faint transition-colors hover:bg-surface-2 hover:text-fg"
+                  >
+                    <X className="size-3" />
+                    取消
+                  </button>
+                )
+              : onDismiss && (
+                  <button
+                    type="button"
+                    onClick={() => onDismiss(entry.batchId)}
+                    aria-label="从列表移除"
+                    title="从列表移除"
+                    className="ml-auto inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-surface-2 hover:text-fg"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
           </div>
         </div>
       </div>

@@ -12,6 +12,7 @@ import { RoomCodePanel } from "@/components/room/room-code-panel";
 import { TextStream } from "@/components/room/text-stream";
 import { TransferList } from "@/components/room/transfer-list";
 import { useEngine } from "@/lib/engine-context";
+import { progressBus } from "@/lib/progress-bus";
 import { useRoomActions } from "@/hooks/use-room-actions";
 import { useUiStore } from "@/store/ui-store";
 import { filesFromDataTransfer } from "@/hooks/use-file-drop";
@@ -57,7 +58,6 @@ export function RoomView({ armed }: { armed: boolean }) {
       uploads: s.uploads,
     })),
   );
-  const clearFinished = useUiStore((s) => s.clearFinished);
   const relay = mode === "relay";
 
   const quality: WaveQuality = useMemo(() => {
@@ -99,6 +99,24 @@ export function RoomView({ armed }: { armed: boolean }) {
     },
     [engine],
   );
+
+  // 已结束的条目从列表移除。progressBus 是 React 之外的 Map,store 里删掉
+  // 条目并不会连带回收它的快照 —— 不显式 clear 就会一直留着,
+  // 而 totalBps() 会遍历所有快照,残留项虽然过期不计速率,但白占内存。
+  const dismiss = useCallback((batchId: string) => {
+    progressBus.clear(batchId);
+    useUiStore.getState().removeTransfer(batchId);
+  }, []);
+
+  const clearFinished = useCallback(() => {
+    const store = useUiStore.getState();
+    for (const t of store.transfers) {
+      if (t.status === "done" || t.status === "failed") {
+        progressBus.clear(t.batchId);
+      }
+    }
+    store.clearFinished();
+  }, []);
 
   // 回到直连模式时重新武装提示:上一次的「继续用直连」不该永久生效
   useEffect(() => {
@@ -218,6 +236,7 @@ export function RoomView({ armed }: { armed: boolean }) {
           <TransferList
             transfers={transfers}
             onCancel={cancel}
+            onDismiss={dismiss}
             onClearFinished={clearFinished}
           />
         )}

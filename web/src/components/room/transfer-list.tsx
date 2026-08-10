@@ -11,12 +11,14 @@ function Group({
   icon: Icon,
   entries,
   onCancel,
+  onDismiss,
   reduced,
 }: {
   title: string;
   icon: typeof ArrowUpFromLine;
   entries: TransferEntry[];
   onCancel: (batchId: string) => void;
+  onDismiss: (batchId: string) => void;
   reduced: boolean;
 }) {
   if (entries.length === 0) return null;
@@ -37,7 +39,11 @@ function Group({
             exit={{ opacity: 0, scale: 0.98 }}
             transition={{ duration: reduced ? 0 : 0.24 }}
           >
-            <TransferRow entry={entry} onCancel={onCancel} />
+            <TransferRow
+              entry={entry}
+              onCancel={onCancel}
+              onDismiss={onDismiss}
+            />
           </motion.div>
         ))}
       </AnimatePresence>
@@ -48,11 +54,13 @@ function Group({
 export function TransferList({
   transfers,
   onCancel,
+  onDismiss,
   onClearFinished,
   className,
 }: {
   transfers: TransferEntry[];
   onCancel: (batchId: string) => void;
+  onDismiss: (batchId: string) => void;
   onClearFinished: () => void;
   className?: string;
 }) {
@@ -80,7 +88,7 @@ export function TransferList({
             onClick={onClearFinished}
             className="text-xs text-faint underline-offset-4 hover:text-fg-muted hover:underline"
           >
-            清掉已完成
+            清空已结束
           </button>
         )}
       </header>
@@ -100,6 +108,7 @@ export function TransferList({
             icon={ArrowUpFromLine}
             entries={sending}
             onCancel={onCancel}
+            onDismiss={onDismiss}
             reduced={reduced}
           />
           <Group
@@ -107,6 +116,7 @@ export function TransferList({
             icon={ArrowDownToLine}
             entries={receiving}
             onCancel={onCancel}
+            onDismiss={onDismiss}
             reduced={reduced}
           />
           <Group
@@ -114,6 +124,7 @@ export function TransferList({
             icon={Inbox}
             entries={finished}
             onCancel={onCancel}
+            onDismiss={onDismiss}
             reduced={reduced}
           />
         </div>
