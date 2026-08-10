@@ -7,6 +7,7 @@ import { RoomView } from "@/components/room/room-view";
 import { IncomingOfferDialog } from "@/components/room/incoming-offer-dialog";
 import { useEngineBridge } from "@/hooks/use-engine-bridge";
 import { useWindowFileDrop } from "@/hooks/use-file-drop";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useMockDemo } from "@/hooks/use-mock-demo";
 import { useRoomActions } from "@/hooks/use-room-actions";
 import { EngineProvider } from "@/lib/engine-context";
@@ -35,6 +36,10 @@ function Workspace() {
   const phase = useUiStore((s) => s.phase);
   const inRoom = phase === "room";
 
+  // 手机上底部常被浏览器底栏/安全区盖住,toast 挪到顶部才看得见;
+  // 桌面端保持底部居中,贴近拖拽面板。断点与 sm(640px) 对齐。
+  const isMobile = useMediaQuery("(max-width: 640px)");
+
   // 同一时刻只弹最早的一个接收请求,避免多个 peer 同时发时对话框打架
   const offer = useUiStore((s) => s.offers[0] ?? null);
   const senderName = useUiStore(
@@ -56,7 +61,11 @@ function Workspace() {
         onAccept={actions.acceptOffer}
         onReject={actions.rejectOffer}
       />
-      <Toaster position="bottom-center" />
+      <Toaster
+        position={isMobile ? "top-center" : "bottom-center"}
+        // 顶部避开刘海/状态栏;普通浏览器里 env() 为 0,退化为 1rem
+        mobileOffset={{ top: "max(env(safe-area-inset-top), 1rem)" }}
+      />
     </AppShell>
   );
 }
