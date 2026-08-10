@@ -183,12 +183,25 @@ if (( DO_VERIFY )); then
             -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
             "$base/ws" 2>/dev/null || true)"
 
-    if [[ -f deploy/stun_probe.py ]] && command -v python3 >/dev/null 2>&1; then
-        if out=$(python3 deploy/stun_probe.py "$DROPWAVE_PUBLIC_IP" 3478 2>&1); then
-            ok "TURN 可达 ${DIM}(${out#OK: })${N}"
-        else
-            printf '%s  ✗%s TURN 探测失败:%s\n' "$R" "$N" "$out"; fail=1
+    # 两个探针都从环境变量取主机/基路径(set -a 已把 .env 导出),不写死。
+    if command -v python3 >/dev/null 2>&1; then
+        if [[ -f deploy/stun_probe.py ]]; then
+            if out=$(python3 deploy/stun_probe.py 2>&1); then
+                ok "TURN 可达 ${DIM}(${out#OK: })${N}"
+            else
+                printf '%s  ✗%s TURN 探测失败:%s\n' "$R" "$N" "$out"; fail=1
+            fi
         fi
+        # 走完整信令握手,确认 ICE 配置(含 TURN 凭据)真的下发到了客户端
+        if [[ -f deploy/ws_probe.py ]]; then
+            if out=$(python3 deploy/ws_probe.py 2>&1); then
+                ok "ICE 下发 ${DIM}($(printf '%s' "$out" | tail -1))${N}"
+            else
+                printf '%s  ✗%s ICE 探测失败:\n%s\n' "$R" "$N" "$out"; fail=1
+            fi
+        fi
+    else
+        warn "没有 python3,跳过 TURN / ICE 探测"
     fi
 
     (( fail == 0 )) || die "验收未全部通过"

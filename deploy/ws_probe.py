@@ -5,18 +5,30 @@ signaling.rs:100 在连接建立后立即下发 ice_servers,所以只要能读�
 TURN 配置真的下发到了客户端。
 
 不依赖第三方库 —— 手写 RFC 6455 握手 + 单帧解析。
+
+用法:
+    python3 ws_probe.py [主机] [基路径]
+    DROPWAVE_PUBLIC_IP=… DROPWAVE_BASE=… python3 ws_probe.py
+
+主机与基路径都不写死,优先取命令行参数,其次取环境变量(与 .env 同名)。
 """
 
 import base64
 import json
+import os
 import secrets
 import socket
 import ssl
 import sys
 
-HOST = "66.42.65.52"
+HOST = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("DROPWAVE_PUBLIC_IP")
+if not HOST:
+    sys.exit("用法:ws_probe.py <主机> [基路径],或设置 DROPWAVE_PUBLIC_IP")
+
+# 基路径首尾都可能带 /,统一成「无尾斜杠」再拼 /ws
+BASE = (sys.argv[2] if len(sys.argv) > 2 else os.environ.get("DROPWAVE_BASE", "/")).rstrip("/")
 PORT = 443
-PATH = "/dropwave/ws"
+PATH = f"{BASE}/ws"
 
 key = base64.b64encode(secrets.token_bytes(16)).decode()
 req = (

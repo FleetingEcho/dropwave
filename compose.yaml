@@ -3,7 +3,7 @@
 # 这台机器的既有拓扑(部署前勘察所得):
 #   - Caddy 本身是容器 tanwords-caddy-1,挂在 bridge 网络 tanwords_default
 #     (172.18.0.0/16, 网关 172.18.0.1),独占 80/443
-#   - 没有域名,对外是 https://66.42.65.52/(Let's Encrypt IP 证书)
+#   - 没有域名,对外是 https://<公网 IP>/(Let's Encrypt 的 IP 证书)
 #   - 1 vCPU / 1GB 内存,与 tanwords 共用
 #
 # 为什么用 host 网络而不是 bridge + ports:

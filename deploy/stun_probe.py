@@ -11,8 +11,10 @@ import socket
 import struct
 import sys
 
-HOST = sys.argv[1] if len(sys.argv) > 1 else "66.42.65.52"
-PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 3478
+HOST = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("DROPWAVE_PUBLIC_IP")
+if not HOST:
+    sys.exit("用法:stun_probe.py <主机> [端口],或设置 DROPWAVE_PUBLIC_IP")
+PORT = int(sys.argv[2]) if len(sys.argv) > 2 else int(os.environ.get("DROPWAVE_TURN_PORT", 3478))
 
 MAGIC = 0x2112A442
 BIND_REQUEST = 0x0001
