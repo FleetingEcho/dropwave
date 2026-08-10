@@ -218,6 +218,15 @@
   transition: transform 120ms linear;
 }
 
+/* 上传中转:整条走洋红,和直连的青绿区分开 —— 这条路径确实不一样 */
+.pbar[data-tone="relay"] > .pbar-fill {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--active) 60%, var(--surface-3)),
+    var(--active)
+  );
+}
+
 .pbar[data-state="done"] > .pbar-fill {
   background: var(--neon);
 }
@@ -226,7 +235,8 @@
 }
 
 /* 活跃传输的行:左缘一道洋红指示 */
-.row-active::before {
+.row-active::before,
+.row-uploading::before {
   content: "";
   position: absolute;
   left: 0;
@@ -235,6 +245,11 @@
   width: 2px;
   border-radius: 999px;
   background: linear-gradient(var(--neon), var(--active));
+}
+
+/* 上传中的行:纯洋红,一眼区别于直连 */
+.row-uploading::before {
+  background: var(--active);
 }
 
 /* ══════════════════════════════════════════════════════════════

@@ -18,6 +18,15 @@ import { ReorderWindow } from "../reorder";
 import { BackpressureController, RateMeter, Throttle } from "../flow";
 import { suffixName } from "../sink";
 import { Emitter } from "../emitter";
+import {
+  describeDeleteError,
+  describeUploadError,
+  downloadUrl,
+  httpOriginFromWs,
+  parseUploadResult,
+  uploadUrl,
+} from "../relay";
+import { parseServerMsg } from "../signaling";
 import { CHUNK_SIZE, FLAG_LAST_CHUNK } from "../types";
 
 function ok(cond: boolean, msg: string): void {
@@ -410,4 +419,93 @@ test("发送队列:收发方向互不串行", () => {
   eq(send.active, "s1", "发送方向 s1 活跃");
   eq(recv.active, "r1", "接收方向 r1 同时活跃,未被发送队列阻塞");
   eq(recv.queue.length, 0, "接收方向无排队");
+});
+
+// ─────────────────────────── 上传模式(§8)───────────────────────────
+
+test("上传错误码映射到中文原因", () => {
+  ok(describeUploadError(413).includes("超出容量限制"), "413 = 配额超限");
+  ok(describeUploadError(403).includes("鉴权失败"), "403 = 鉴权失败");
+  ok(describeUploadError(409).includes("上传模式"), "409 = 房间不在 relay 模式");
+  ok(describeUploadError(0).includes("网络中断"), "0 = 网络中断");
+  ok(describeUploadError(404).includes("房间"), "404 = 房间不存在");
+  ok(describeUploadError(500).includes("服务器错误"), "5xx = 服务端错误");
+  // 每一条都得是能直接摆到 UI 上的完整中文句子,不能漏
+  for (const status of [0, 403, 404, 409, 413, 429, 500, 418]) {
+    const reason = describeUploadError(status);
+    ok(reason.length > 0, `status ${status} 有原因`);
+    ok(!/undefined|NaN/.test(reason), `status ${status} 文案无占位符残留`);
+  }
+});
+
+test("413 会把服务器说明的配额项带上", () => {
+  const reason = describeUploadError(413, "单房间总量超过 4 GiB");
+  ok(reason.includes("单房间总量超过 4 GiB"), "带上服务器的配额说明");
+  ok(!describeUploadError(413, "   ").includes("  "), "空白响应体退回默认文案");
+});
+
+test("删除的 403 语义与上传不同", () => {
+  ok(describeDeleteError(403).includes("上传者本人"), "403 = 只有上传者可删");
+  ok(describeDeleteError(404).includes("不存在"), "404 = 文件已不存在");
+});
+
+test("下载 URL:token 与 id 都要正确编码", () => {
+  const url = downloadUrl("https://x.test", "AB23CD", "file id/1", "a+b&c=d");
+  eq(
+    url,
+    "https://x.test/api/rooms/AB23CD/files/file%20id%2F1?token=a%2Bb%26c%3Dd",
+    "路径段与 token 均已编码",
+  );
+  // 编码后再解析,查询参数必须还原成原始 token —— 不编码会被 & 截断
+  const parsed = new URL(url);
+  eq(parsed.searchParams.get("token"), "a+b&c=d", "token round-trip");
+  eq(
+    decodeURIComponent(parsed.pathname),
+    "/api/rooms/AB23CD/files/file id/1",
+    "路径 round-trip",
+  );
+});
+
+test("下载 URL:普通 token 不被多余转义", () => {
+  const url = downloadUrl("", "AB23CD", "f1", "0123456789abcdefABCDEF0123456789");
+  eq(
+    url,
+    "/api/rooms/AB23CD/files/f1?token=0123456789abcdefABCDEF0123456789",
+    "32 字符随机 token 原样透传",
+  );
+});
+
+test("上传 URL 走 §8.5 的路径", () => {
+  eq(uploadUrl("https://x.test", "AB23CD"), "https://x.test/api/rooms/AB23CD/files", "上传路径");
+});
+
+test("HTTP 源从信令地址推导", () => {
+  eq(httpOriginFromWs("wss://x.test/ws"), "https://x.test", "wss → https");
+  eq(httpOriginFromWs("ws://x.test:8080/ws"), "http://x.test:8080", "ws → http,端口保留");
+  eq(httpOriginFromWs("这不是 URL"), "", "非法地址退回同源(测试环境无 location)");
+});
+
+test("上传回执解析:字段缺失时退回本地信息", () => {
+  eq(
+    parseUploadResult('{"id":"f1","name":"a.bin","size":9}', "x", 0),
+    { id: "f1", name: "a.bin", size: 9 },
+    "完整回执",
+  );
+  eq(
+    parseUploadResult('{"id":"f1"}', "本地名.bin", 42),
+    { id: "f1", name: "本地名.bin", size: 42 },
+    "缺 name/size 用本地值兜底",
+  );
+  eq(parseUploadResult("{}", "x", 0), null, "缺 id 视为无效");
+  eq(parseUploadResult("not json", "x", 0), null, "非 JSON 视为无效");
+});
+
+test("信令解析放行 §8.3 新增的三种消息", () => {
+  const mode = parseServerMsg('{"t":"mode_changed","mode":"relay","by":"p1"}');
+  eq(mode?.t, "mode_changed", "mode_changed 不被丢弃");
+  const added = parseServerMsg('{"t":"relay_file_added","file":{"id":"f1"}}');
+  eq(added?.t, "relay_file_added", "relay_file_added 不被丢弃");
+  const removed = parseServerMsg('{"t":"relay_file_removed","id":"f1"}');
+  eq(removed?.t, "relay_file_removed", "relay_file_removed 不被丢弃");
+  eq(parseServerMsg('{"t":"不认识的"}'), null, "未知 t 仍然丢弃");
 });

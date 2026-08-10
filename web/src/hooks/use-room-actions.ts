@@ -1,8 +1,9 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
-import { CHUNK_SIZE, type FileMeta } from "@/core/types";
+import { CHUNK_SIZE, type FileMeta, type RoomMode } from "@/core/types";
 import { useEngine } from "@/lib/engine-context";
 import { makeSinkFactory, requestDirectory } from "@/core";
+import { uploadProgressKey } from "@/hooks/use-engine-bridge";
 import { localIdentity } from "@/lib/identity";
 import { progressBus } from "@/lib/progress-bus";
 import { useUiStore, type IncomingOffer } from "@/store/ui-store";
@@ -27,6 +28,15 @@ export interface RoomActions {
   sendText(body: string): void;
   acceptOffer(offer: IncomingOffer): void;
   rejectOffer(offer: IncomingOffer): void;
+
+  // ── 上传模式 ──
+  setMode(mode: RoomMode): void;
+  uploadFiles(files: File[]): void;
+  cancelUpload(uploadId: string): void;
+  /** 撤掉一条失败的上传记录(纯 UI 动作) */
+  dismissUpload(uploadId: string): void;
+  removeRelayFile(id: string): void;
+  downloadUrl(id: string): string;
 }
 
 export function useRoomActions(): RoomActions {
@@ -161,6 +171,62 @@ export function useRoomActions(): RoomActions {
     [engine],
   );
 
+  const setMode = useCallback(
+    (mode: RoomMode) => {
+      if (useUiStore.getState().mode === mode) return;
+      engine.setMode(mode);
+    },
+    [engine],
+  );
+
+  /**
+   * 上传到服务器。每个文件一条独立的上传,互不牵连 ——
+   * 一个失败(比如超配额)不该把其余的一起拖垮。
+   */
+  const uploadFiles = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      for (const file of files) {
+        const uploadId = engine.uploadFile(file);
+        useUiStore.getState().uploadStarted({
+          uploadId,
+          name: file.webkitRelativePath || file.name,
+          size: file.size,
+          status: "uploading",
+          startedAt: Date.now(),
+        });
+      }
+    },
+    [engine],
+  );
+
+  const cancelUpload = useCallback(
+    (uploadId: string) => {
+      engine.cancelUpload(uploadId);
+      progressBus.clear(uploadProgressKey(uploadId));
+      useUiStore.getState().uploadCleared(uploadId);
+    },
+    [engine],
+  );
+
+  const dismissUpload = useCallback((uploadId: string) => {
+    useUiStore.getState().uploadCleared(uploadId);
+  }, []);
+
+  // 不做乐观更新:文件列表的唯一来源是服务器广播的 relay:added / relay:removed
+  // (操作者本人也会收到)。自己先删一遍会和广播打架。
+  const removeRelayFile = useCallback(
+    (id: string) => {
+      engine.removeRelayFile(id);
+    },
+    [engine],
+  );
+
+  const downloadUrl = useCallback(
+    (id: string) => engine.relayDownloadUrl(id),
+    [engine],
+  );
+
   return {
     createRoom,
     joinRoom,
@@ -169,5 +235,11 @@ export function useRoomActions(): RoomActions {
     sendText,
     acceptOffer,
     rejectOffer,
+    setMode,
+    uploadFiles,
+    cancelUpload,
+    dismissUpload,
+    removeRelayFile,
+    downloadUrl,
   };
 }

@@ -33,11 +33,41 @@ pub struct Peer {
     pub kind: DeviceKind,
 }
 
-/// 错误码(PROTOCOL.md §1.5)。
+/// 房间传输模式(PROTOCOL.md §8.2)。房间级,不是用户级。
+///
+/// - `direct` —— P2P 直连,文件不经服务器
+/// - `relay`  —— 上传中转,文件明文落服务器磁盘,房间销毁时删除
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomMode {
+    #[default]
+    Direct,
+    Relay,
+}
+
+/// 上传模式下服务器持有的一个文件(PROTOCOL.md §8.3)。
+///
+/// `name` / `mime` 是**纯元数据**,只存在内存里,绝不参与路径构造;
+/// 磁盘文件名一律用服务器生成的 `id`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayFile {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    /// 上传者
+    pub from: PeerId,
+    /// 上传完成时间戳(毫秒)
+    pub at: u64,
+}
+
+/// 错误码(PROTOCOL.md §1.5 + §8)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     RoomNotFound,
+    QuotaExceeded,
+    Forbidden,
     RoomFull,
     RateLimited,
     BadRequest,
@@ -49,6 +79,8 @@ impl ErrorCode {
     pub fn message(self) -> &'static str {
         match self {
             ErrorCode::RoomNotFound => "room not found or expired",
+            ErrorCode::QuotaExceeded => "storage quota exceeded",
+            ErrorCode::Forbidden => "invalid or mismatched token",
             ErrorCode::RoomFull => "room is full",
             ErrorCode::RateLimited => "too many attempts, slow down",
             ErrorCode::BadRequest => "malformed message",
@@ -75,6 +107,10 @@ pub enum ClientMsg {
         to: PeerId,
         data: Value,
     },
+    /// 切换房间模式(PROTOCOL.md §8.3)。
+    SetMode {
+        mode: RoomMode,
+    },
     Ping,
 }
 
@@ -88,6 +124,12 @@ pub enum ServerMsg {
         #[serde(rename = "self")]
         self_peer: Peer,
         peers: Vec<Peer>,
+        /// 房间当前模式(PROTOCOL.md §8.3)
+        mode: RoomMode,
+        /// 已上传的文件,后加入者也能下载
+        files: Vec<RelayFile>,
+        /// 该连接的上传/下载凭据,断开即失效
+        token: String,
     },
     PeerJoined {
         peer: Peer,
@@ -101,6 +143,20 @@ pub enum ServerMsg {
     },
     IceServers {
         servers: Vec<IceServer>,
+    },
+    /// 房间模式已切换,广播给全体(含发起者)
+    ModeChanged {
+        mode: RoomMode,
+        by: PeerId,
+    },
+    /// 有人上传完一个文件
+    RelayFileAdded {
+        file: RelayFile,
+    },
+    /// 文件被删除(上传者撤回 / 模式切换)。`by` 是执行删除的人
+    RelayFileRemoved {
+        id: String,
+        by: PeerId,
     },
     Error {
         code: ErrorCode,
@@ -153,11 +209,18 @@ mod tests {
             room: "A2B3C4".to_string(),
             self_peer: peer(),
             peers: vec![],
+            mode: RoomMode::Direct,
+            files: vec![],
+            token: "t".repeat(32),
         };
         let v: Value = serde_json::from_str(&msg.to_text()).unwrap();
         assert_eq!(v["t"], "joined");
         assert_eq!(v["self"]["id"], peer().id);
         assert!(v.get("self_peer").is_none());
+        // §8.3 的三个新字段必须在线上出现
+        assert_eq!(v["mode"], "direct");
+        assert_eq!(v["files"], json!([]));
+        assert_eq!(v["token"].as_str().unwrap().len(), 32);
 
         // round-trip 回来仍然正确
         let back: ServerMsg = serde_json::from_value(v).unwrap();
@@ -192,6 +255,8 @@ mod tests {
             json!({"t":"join_room","room":"A2B3C4","name":"Otter","kind":"tablet"}),
             json!({"t":"leave_room"}),
             json!({"t":"signal","to":"abc","data":{"kind":"hello","polite":true}}),
+            json!({"t":"set_mode","mode":"relay"}),
+            json!({"t":"set_mode","mode":"direct"}),
             json!({"t":"ping"}),
         ];
         for c in cases {
@@ -233,6 +298,58 @@ mod tests {
         .unwrap();
         assert_eq!(v["t"], "ice_servers");
         assert!(v["servers"][0]["urls"].is_array());
+    }
+
+    /// §8 新增消息的线上形状,必须逐字段对齐 `web/src/core/types.ts`
+    #[test]
+    fn relay_msg_shapes() {
+        let f = RelayFile {
+            id: "0123456789abcdef0123456789abcdef".to_string(),
+            name: "报告.pdf".to_string(),
+            size: 4096,
+            mime: "application/pdf".to_string(),
+            from: peer().id,
+            at: 1_700_000_000_000,
+        };
+        assert_eq!(
+            serde_json::to_value(ServerMsg::RelayFileAdded { file: f.clone() }).unwrap(),
+            json!({"t":"relay_file_added","file":{
+                "id": f.id, "name": "报告.pdf", "size": 4096,
+                "mime": "application/pdf", "from": peer().id, "at": 1_700_000_000_000u64
+            }})
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMsg::RelayFileRemoved {
+                id: "x".into(),
+                by: "p".into()
+            })
+            .unwrap(),
+            json!({"t":"relay_file_removed","id":"x","by":"p"})
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMsg::ModeChanged {
+                mode: RoomMode::Relay,
+                by: "p".into()
+            })
+            .unwrap(),
+            json!({"t":"mode_changed","mode":"relay","by":"p"})
+        );
+    }
+
+    /// 模式与新错误码的字面量
+    #[test]
+    fn mode_and_error_codes() {
+        assert_eq!(serde_json::to_value(RoomMode::Direct).unwrap(), "direct");
+        assert_eq!(serde_json::to_value(RoomMode::Relay).unwrap(), "relay");
+        assert_eq!(RoomMode::default(), RoomMode::Direct);
+        assert_eq!(
+            serde_json::to_value(ErrorCode::QuotaExceeded).unwrap(),
+            "quota_exceeded"
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::Forbidden).unwrap(),
+            "forbidden"
+        );
     }
 
     /// 结构非法的输入必须反序列化失败(由调用方回 bad_request)

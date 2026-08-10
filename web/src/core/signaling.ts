@@ -43,6 +43,8 @@ export class Signaling {
   #intent: RoomIntent | null = null;
   #handlers = new Map<ServerMsg["t"], Set<(m: never) => void>>();
   #cb: SignalingCallbacks;
+  /** 上传/下载凭据(PROTOCOL.md §8.4),每次 `joined` 下发,连接断开即失效 */
+  #token: string | null = null;
 
   constructor(cb: SignalingCallbacks = {}, url?: string) {
     this.#cb = cb;
@@ -51,6 +53,21 @@ export class Signaling {
 
   get connected(): boolean {
     return this.#ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** 当前连接的 HTTP 凭据;未入房或已断线为 null */
+  get token(): string | null {
+    return this.#token;
+  }
+
+  /** 当前房间码;尚未收到 `joined` 时为 null */
+  get room(): string | null {
+    return this.#intent?.room ?? null;
+  }
+
+  /** 信令 WebSocket 地址,供上层推导同源 HTTP 地址 */
+  get url(): string {
+    return this.#url;
   }
 
   // ── 订阅 ──────────────────────────────────────────────
@@ -97,12 +114,17 @@ export class Signaling {
         console.warn("[dropwave] 丢弃非法信令消息");
         return;
       }
-      if (msg.t === "joined") this.#rememberRoom(msg.room);
+      if (msg.t === "joined") {
+        this.#rememberRoom(msg.room);
+        this.#token = msg.token;
+      }
       this.#dispatch(msg);
     };
 
     ws.onclose = () => {
       this.#stopPing();
+      // token 与连接绑定,断开即失效 —— 留着只会让上传拿到 403
+      this.#token = null;
       if (this.#ws === ws) this.#ws = null;
       this.#cb.onClose?.();
       this.#scheduleReconnect();
@@ -122,6 +144,7 @@ export class Signaling {
       };
     } else if (msg.t === "leave_room") {
       this.#intent = null;
+      this.#token = null;
     }
 
     const ws = this.#ws;
@@ -138,6 +161,7 @@ export class Signaling {
   close(): void {
     this.#closed = true;
     this.#intent = null;
+    this.#token = null;
     this.#stopPing();
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);
@@ -235,6 +259,9 @@ const SERVER_TAGS = new Set<ServerMsg["t"]>([
   "peer_left",
   "signal",
   "ice_servers",
+  "mode_changed",
+  "relay_file_added",
+  "relay_file_removed",
   "error",
   "pong",
 ]);

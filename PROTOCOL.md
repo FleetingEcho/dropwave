@@ -368,7 +368,17 @@ export interface FileSink {
 |---|---|---|
 | `mode_changed` | `{ mode: RoomMode, by: PeerId }` | 模式已切换 |
 | `relay_file_added` | `{ file: RelayFile }` | 有人上传完一个文件 |
-| `relay_file_removed` | `{ id: string }` | 文件被删除(上传者撤回) |
+| `relay_file_removed` | `{ id: string, by: PeerId }` | 文件被删除(上传者撤回) |
+
+#### 广播范围(实现期补充,三方必须一致)
+
+| 消息 | 是否发给发起者本人 |
+|---|---|
+| `mode_changed` | **发**。否则切换的人自己不会变,永远停在旧模式 |
+| `relay_file_added` | **发**。文件列表的唯一来源是这条广播,客户端**不得**在上传成功回执里自行插入条目 —— 否则上传者会看到两条重复记录 |
+| `relay_file_removed` | **发**。理由同上,删除也以广播为准 |
+
+> 一句话原则:**服务器是文件列表和模式的唯一真相来源,客户端不做乐观更新。**
 
 ```ts
 type RoomMode = "direct" | "relay";
@@ -391,6 +401,16 @@ interface RelayFile {
   files: RelayFile[];    // 已上传的文件(后加入的人也能下载)
   token: string; }       // 该连接的上传/下载凭据,见 §8.4
 ```
+
+### 8.3.1 `set_mode` 的边界情形(实现期补充)
+
+| 情形 | 约定行为 |
+|---|---|
+| 切到当前已是的模式 | 无操作,**不广播**,不报错 |
+| 有上传正在进行时切回 `direct` | 允许。服务器中断进行中的上传(返回 409),并删掉半截文件 |
+| 上传请求到达时房间不在 `relay` 模式 | `409`,响应体说明「房间不在上传模式」 |
+| 并发 `set_mode` | 后到者胜,各自都广播。不做冲突检测 |
+| `set_mode` 的失败回执 | 无。该操作不会失败 |
 
 ### 8.4 鉴权
 

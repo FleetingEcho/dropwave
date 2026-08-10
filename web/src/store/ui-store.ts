@@ -1,5 +1,13 @@
 import { create } from "zustand";
-import type { ErrorCode, FileMeta, Peer, PeerId, PeerState } from "@/core/types";
+import type {
+  ErrorCode,
+  FileMeta,
+  Peer,
+  PeerId,
+  PeerState,
+  RelayFile,
+  RoomMode,
+} from "@/core/types";
 
 /**
  * UI 状态。
@@ -47,6 +55,24 @@ export interface RoomFault {
   message: string;
 }
 
+/**
+ * 上传模式下,一次进行中的上传。
+ *
+ * `finishing` = 字节已经发完,还在等服务器广播 relay:added。
+ * 广播到了就把这条删掉,文件转到 relayFiles 列表里。
+ */
+export type UploadStatus = "uploading" | "finishing" | "failed";
+
+export interface UploadEntry {
+  uploadId: string;
+  name: string;
+  size: number;
+  status: UploadStatus;
+  /** 失败原因,直接用引擎给的中文文案 */
+  reason?: string;
+  startedAt: number;
+}
+
 interface UiState {
   phase: Phase;
   /** 正在进行的动作,用于按钮 loading 态 */
@@ -59,6 +85,13 @@ interface UiState {
   offers: IncomingOffer[];
   messages: ChatMessage[];
   fault: RoomFault | null;
+
+  /** 房间级传输模式(PROTOCOL.md §8.2),默认直连 */
+  mode: RoomMode;
+  /** 服务器上现存的文件,仅上传模式有意义 */
+  relayFiles: RelayFile[];
+  /** 本机正在上传的条目 */
+  uploads: UploadEntry[];
 
   beginCreate(): void;
   beginJoin(): void;
@@ -82,6 +115,17 @@ interface UiState {
   dropOffer(batchId: string): void;
 
   addMessage(message: ChatMessage): void;
+
+  /** 模式已切换(本机切的或别人切的都走这里) */
+  modeChanged(mode: RoomMode): void;
+  relayFileAdded(file: RelayFile): void;
+  relayFileRemoved(id: string): void;
+
+  uploadStarted(entry: UploadEntry): void;
+  uploadFinishing(uploadId: string): void;
+  uploadFailed(uploadId: string, reason: string): void;
+  /** 上传完成落地成 RelayFile,或用户取消 / 撤掉失败条 */
+  uploadCleared(uploadId: string): void;
 }
 
 const INITIAL = {
@@ -95,6 +139,9 @@ const INITIAL = {
   offers: [] as IncomingOffer[],
   messages: [] as ChatMessage[],
   fault: null,
+  mode: "direct" as RoomMode,
+  relayFiles: [] as RelayFile[],
+  uploads: [] as UploadEntry[],
 };
 
 export const useUiStore = create<UiState>((set) => ({
@@ -119,6 +166,10 @@ export const useUiStore = create<UiState>((set) => ({
       transfers: [],
       offers: [],
       messages: [],
+      // 模式与服务器上的文件都是房间作用域的,换房间必须清干净
+      mode: "direct",
+      relayFiles: [],
+      uploads: [],
     }),
 
   roomFailed: (fault) => set({ phase: "landing", pending: null, fault }),
@@ -189,6 +240,62 @@ export const useUiStore = create<UiState>((set) => ({
 
   addMessage: (message) =>
     set((s) => ({ messages: [...s.messages.slice(-49), message] })),
+
+  // 切模式时进行中的传输一律作废(PROTOCOL.md §8.2),不做跨模式续传。
+  // 这里只改 UI 状态,取消动作由引擎自己完成。
+  modeChanged: (mode) =>
+    set((s) =>
+      s.mode === mode
+        ? s
+        : {
+            mode,
+            transfers: s.transfers.map((t) =>
+              t.status === "pending" || t.status === "active"
+                ? {
+                    ...t,
+                    status: "failed" as const,
+                    reason: "切换了传输模式",
+                    endedAt: Date.now(),
+                  }
+                : t,
+            ),
+            uploads: s.uploads.filter((u) => u.status === "failed"),
+            offers: [],
+          },
+    ),
+
+  relayFileAdded: (file) =>
+    set((s) =>
+      s.relayFiles.some((f) => f.id === file.id)
+        ? s
+        : { relayFiles: [file, ...s.relayFiles] },
+    ),
+
+  relayFileRemoved: (id) =>
+    set((s) => ({ relayFiles: s.relayFiles.filter((f) => f.id !== id) })),
+
+  uploadStarted: (entry) => set((s) => ({ uploads: [...s.uploads, entry] })),
+
+  uploadFinishing: (uploadId) =>
+    set((s) => ({
+      uploads: s.uploads.map((u) =>
+        u.uploadId === uploadId && u.status === "uploading"
+          ? { ...u, status: "finishing" as const }
+          : u,
+      ),
+    })),
+
+  uploadFailed: (uploadId, reason) =>
+    set((s) => ({
+      uploads: s.uploads.map((u) =>
+        u.uploadId === uploadId
+          ? { ...u, status: "failed" as const, reason }
+          : u,
+      ),
+    })),
+
+  uploadCleared: (uploadId) =>
+    set((s) => ({ uploads: s.uploads.filter((u) => u.uploadId !== uploadId) })),
 }));
 
 /** 房间里是否有正在传输的批次 —— 主视觉据此在「呼吸」与「流动」间切换 */

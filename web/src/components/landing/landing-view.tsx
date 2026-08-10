@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, Loader2, LockKeyhole, Radio, Trash2 } from "lucide-react";
+import { ArrowRight, CloudUpload, Loader2, LockKeyhole, Radio } from "lucide-react";
 import { ROOM_CODE_LENGTH } from "@/core/types";
 import { Button } from "@/components/ui/button";
 import { RoomCodeInput } from "@/components/landing/room-code-input";
@@ -7,16 +7,21 @@ import { LinkWave } from "@/components/room/link-wave";
 import { useRoomActions } from "@/hooks/use-room-actions";
 import { useUiStore } from "@/store/ui-store";
 
+/**
+ * ⚠️ 文案红线(PROTOCOL.md §8.1):
+ * 「零存储」「服务器只看到密文」只对**直连模式**成立。
+ * 这里必须按模式分开说,不能笼统宣称。
+ */
 const FACTS = [
   {
     icon: LockKeyhole,
-    title: "端到端加密",
-    body: "DTLS 加密在两端浏览器之间完成。就算链路退到服务器中继,服务器看到的也只是密文。",
+    title: "直连时端到端加密",
+    body: "默认走直连:DTLS 在两端浏览器之间加密,链路退到中继服务器也只看得到密文。",
   },
   {
-    icon: Trash2,
-    title: "零存储",
-    body: "文件不落服务器磁盘,房间只在内存里。15 分钟没人说话就自动回收。",
+    icon: CloudUpload,
+    title: "连不通时可以中转",
+    body: "VPN 或防火墙挡住直连,就在房间里切到上传模式:文件明文存服务器,房间一关立即删除。切换时会明确告知。",
   },
   {
     icon: Radio,
@@ -50,8 +55,8 @@ export function LandingView() {
           对面的设备上。
         </h1>
         <p className="mt-5 max-w-lg text-[15px] leading-relaxed text-fg-muted sm:text-base">
-          不上传、不排队、不留痕。两台设备各开一个页面,报一次 6
-          位房间码,字节就开始直接跑。
+          默认点对点直连:不上传、不排队、不落盘。两台设备各开一个页面,报一次
+          6 位房间码,字节就开始直接跑。直连打不通的网络,可以在房间里切到服务器中转。
         </p>
       </section>
 

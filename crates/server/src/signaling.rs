@@ -202,14 +202,7 @@ fn handle_text(
             match hub.create_room(peer.clone(), tx.clone()) {
                 Ok(code) => {
                     session.room = Some(code.clone());
-                    send(
-                        tx,
-                        &ServerMsg::Joined {
-                            room: code,
-                            self_peer: peer,
-                            peers: Vec::new(),
-                        },
-                    );
+                    send(tx, &joined(hub, &code, peer, Vec::new()));
                 }
                 Err(err) => {
                     tracing::error!(%err, "创建房间失败");
@@ -236,16 +229,20 @@ fn handle_text(
             match hub.join_room(&code, peer.clone(), tx.clone()) {
                 Ok(peers) => {
                     session.room = Some(code.clone());
-                    send(
-                        tx,
-                        &ServerMsg::Joined {
-                            room: code,
-                            self_peer: peer,
-                            peers,
-                        },
-                    );
+                    send(tx, &joined(hub, &code, peer, peers));
                 }
                 Err(code) => send(tx, &ServerMsg::error(code)),
+            }
+        }
+
+        ClientMsg::SetMode { mode } => {
+            // §8.3.1:该操作没有失败回执。不在房间里就静默忽略。
+            let Some(code) = session.room.clone() else {
+                tracing::debug!(peer = %session.id, "未在房间内的 set_mode,忽略");
+                return true;
+            };
+            if let Err(err) = hub.set_mode(&code, &session.id, mode) {
+                tracing::debug!(?err, "set_mode 未生效");
             }
         }
 
@@ -270,6 +267,23 @@ fn handle_text(
         }
     }
     true
+}
+
+/// 组装 `joined`:顺带签发本连接的 HTTP 凭据,并带上房间当前的模式与文件列表
+/// (PROTOCOL.md §8.3)。房间刚建好/刚加入,拿不到快照属于不可能分支,
+/// 此时退化为「direct + 空列表 + 空 token」,客户端会在下一次操作时失败重试。
+fn joined(hub: &Arc<Hub>, code: &str, self_peer: Peer, peers: Vec<Peer>) -> ServerMsg {
+    let (mode, files, token) = hub
+        .session_info(code, &self_peer.id)
+        .unwrap_or_else(|| (Default::default(), Vec::new(), String::new()));
+    ServerMsg::Joined {
+        room: code.to_string(),
+        self_peer,
+        peers,
+        mode,
+        files,
+        token,
+    }
 }
 
 /// 退出当前房间(若在房间内)。

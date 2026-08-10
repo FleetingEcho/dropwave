@@ -14,7 +14,8 @@ import { cn } from "@/lib/utils";
  * 全程在 canvas 里读进度总线,不触发任何 React re-render。
  */
 
-export type WaveQuality = "waiting" | "direct" | "relayed";
+/** `upload` = 房间处于上传中转模式,链路是「设备 ↔ 服务器」而不是端到端 */
+export type WaveQuality = "waiting" | "direct" | "relayed" | "upload";
 
 interface Palette {
   neon: string;
@@ -95,6 +96,7 @@ export function LinkWave({
 
       const flowing = smoothed > 0.01;
       const relayed = qualityRef.current === "relayed";
+      const upload = qualityRef.current === "upload";
       const waiting = qualityRef.current === "waiting";
 
       if (!reduced) phase += (dt / 1000) * (0.7 + smoothed * 11);
@@ -126,7 +128,12 @@ export function LinkWave({
       const sigma = width * 0.09;
 
       const gradient = ctx.createLinearGradient(0, 0, width, 0);
-      if (waiting && !flowing) {
+      if (upload) {
+        // 上传模式整条走洋红,提示这条路径经过服务器
+        gradient.addColorStop(0, palette.active);
+        gradient.addColorStop(0.5, palette.neon);
+        gradient.addColorStop(1, palette.active);
+      } else if (waiting && !flowing) {
         gradient.addColorStop(0, palette.neonDim);
         gradient.addColorStop(1, palette.neonDim);
       } else if (relayed) {
@@ -161,7 +168,11 @@ export function LinkWave({
         ctx.lineCap = "round";
         if (blur > 0) {
           ctx.shadowBlur = blur;
-          ctx.shadowColor = relayed ? palette.relay : palette.neon;
+          ctx.shadowColor = upload
+            ? palette.active
+            : relayed
+              ? palette.relay
+              : palette.neon;
         }
         ctx.beginPath();
         const step = Math.max(1, width / 320);
@@ -198,16 +209,23 @@ export function LinkWave({
       if (speedEl) {
         const next = flowing ? formatSpeed(bps) : "待命";
         if (speedEl.textContent !== next) speedEl.textContent = next;
+        // 上传模式下读数也跟着换成洋红,和波形保持一致
+        const tint = upload ? palette.active : "";
+        if (speedEl.style.color !== tint) speedEl.style.color = tint;
       }
       const stateEl = stateRef.current;
       if (stateEl) {
-        const next = flowing
-          ? relayed
-            ? "经服务器中继"
-            : "点对点直传"
-          : waiting
-            ? "等待设备加入"
-            : "链路已就绪";
+        const next = upload
+          ? flowing
+            ? "正在上传到服务器"
+            : "上传中转模式"
+          : flowing
+            ? relayed
+              ? "经服务器中继"
+              : "点对点直传"
+            : waiting
+              ? "等待设备加入"
+              : "链路已就绪";
         if (stateEl.textContent !== next) stateEl.textContent = next;
       }
 

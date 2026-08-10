@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import type { Engine } from "@/core/types";
 import { createEngine as createRealEngine } from "@/core";
@@ -32,9 +32,22 @@ function createEngine(): EngineContextValue {
 
 export function EngineProvider({ children }: { children: ReactNode }) {
   const value = useMemo(createEngine, []);
+  const disposeTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    return () => value.engine.destroy();
+    // StrictMode 在开发环境会走一轮 mount → unmount → mount,而 useMemo 不会
+    // 重算。直接在 cleanup 里 destroy 会把重新挂载后要用的那个引擎打死,
+    // 表现就是「点了创建房间一直转圈」。所以推迟一拍再销毁,重新挂载就撤销。
+    if (disposeTimer.current !== undefined) {
+      window.clearTimeout(disposeTimer.current);
+      disposeTimer.current = undefined;
+    }
+    return () => {
+      disposeTimer.current = window.setTimeout(() => {
+        disposeTimer.current = undefined;
+        value.engine.destroy();
+      }, 0);
+    };
   }, [value]);
 
   return (

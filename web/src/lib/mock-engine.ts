@@ -9,6 +9,8 @@ import {
   type FileSink,
   type Peer,
   type PeerId,
+  type RelayFile,
+  type RoomMode,
   type SinkFactory,
   type Unsubscribe,
 } from "@/core/types";
@@ -24,6 +26,11 @@ import { animalName } from "@/lib/identity";
  * 特殊房间码(方便验收错误态):
  *   ZZZZZZ → room_not_found
  *   FFFFFF → room_full
+ *
+ * URL 演示开关:
+ *   ?demo=relay → 进房后由「别的设备」把房间切到上传模式,顺带上传一个文件,
+ *                 用来预览远端切模式的告知提示与上传模式界面
+ *   ?demo=fail  → 直连打洞失败,预览失败引导
  */
 
 type Handler<K extends keyof EngineEvents> = (payload: EngineEvents[K]) => void;
@@ -41,6 +48,12 @@ function randomCode(): string {
 
 function randomId(): string {
   return Math.random().toString(16).slice(2).padEnd(12, "0");
+}
+
+/** 读演示开关(只有假引擎认识它) */
+function demoFlag(): string {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get("demo") ?? "";
 }
 
 function metaOf(file: File, id: number): FileMeta {
@@ -69,7 +82,19 @@ interface Simulation {
   timer: number;
 }
 
+/** 一次模拟上传的运行时状态 */
+interface Upload {
+  uploadId: string;
+  file: File;
+  sent: number;
+  baseBps: number;
+  timer: number;
+}
+
 const TICK_MS = 100; // 与 PROGRESS_HZ = 10 对齐
+
+/** 假的服务器配额,用来演示「上传失败要显示中文原因」 */
+const MOCK_MAX_FILE = 2 * 1024 * 1024 * 1024;
 
 export class MockEngine implements Engine {
   #listeners = new Map<keyof EngineEvents, Set<AnyHandler>>();
@@ -79,6 +104,11 @@ export class MockEngine implements Engine {
   #self: Peer | null = null;
   #room: string | null = null;
   #destroyed = false;
+
+  // ── 上传模式 ──
+  #mode: RoomMode = "direct";
+  #relayFiles = new Map<string, RelayFile>();
+  #uploads = new Map<string, Upload>();
 
   // ─────────────── 事件 ───────────────
 
@@ -142,6 +172,8 @@ export class MockEngine implements Engine {
   leaveRoom(): void {
     this.#clearTimers();
     this.#peers.clear();
+    this.#relayFiles.clear();
+    this.#mode = "direct";
     this.#room = null;
     this.#self = null;
     this.#emit("room:closed", {});
@@ -150,6 +182,8 @@ export class MockEngine implements Engine {
   #enterRoom(room: string, name: string, kind: DeviceKind): void {
     this.#room = room;
     this.#self = { id: randomId(), name, kind };
+    this.#mode = "direct";
+    this.#relayFiles.clear();
     this.#emit("room:joined", { room, self: this.#self });
     this.#scheduleGuests();
   }
@@ -172,9 +206,26 @@ export class MockEngine implements Engine {
       kind: "tablet",
     };
 
-    this.#admit(laptop, 900, "direct", 1400);
+    const demo = demoFlag();
+
+    // demo=fail:笔记本那条链路打洞失败,用于预览「切到上传模式」的引导
+    this.#admit(laptop, 900, demo === "fail" ? "failed" : "direct", 1400);
     this.#admit(phone, 2100, "relayed", 3300);
     this.#admit(tablet, 8200, "direct", 9600);
+
+    // demo=relay:由别的设备把房间切到上传模式,并上传一个文件
+    if (demo === "relay") {
+      this.#later(() => this.#applyMode("relay", laptop.id), 2600);
+      this.#later(() => {
+        this.#addRelayFile({
+          name: "现场母带-01.wav",
+          size: 148_312_064,
+          mime: "audio/wav",
+          from: laptop.id,
+        });
+      }, 4200);
+      return; // 上传模式下不再演示 P2P 的接收确认流程
+    }
 
     // 中继那台过一会儿打洞成功,切回直连 —— 让徽章的变化被看见
     this.#later(() => {
@@ -230,7 +281,12 @@ export class MockEngine implements Engine {
     }, 6400);
   }
 
-  #admit(peer: Peer, joinAt: number, state: "direct" | "relayed", readyAt: number): void {
+  #admit(
+    peer: Peer,
+    joinAt: number,
+    state: "direct" | "relayed" | "failed",
+    readyAt: number,
+  ): void {
     this.#later(() => {
       this.#peers.set(peer.id, peer);
       this.#emit("peer:joined", { peer });
@@ -320,6 +376,98 @@ export class MockEngine implements Engine {
   sendText(body: string): void {
     // 假引擎里文本立即「送达」,不产生额外事件;UI 侧自行落本地消息流
     void body;
+  }
+
+  // ─────────────── 上传模式 ───────────────
+
+  setMode(mode: RoomMode): void {
+    if (mode === this.#mode) return;
+    // 真服务器会广播回来,这里直接回放,`by` 是自己
+    this.#applyMode(mode, this.#self?.id ?? "self");
+  }
+
+  /** 落实模式切换:按 PROTOCOL.md §8.2,进行中的传输一律取消 */
+  #applyMode(mode: RoomMode, by: PeerId): void {
+    if (mode === this.#mode) return;
+    this.#mode = mode;
+    for (const batchId of [...this.#sims.keys()]) this.#stopSim(batchId);
+    for (const uploadId of [...this.#uploads.keys()]) this.cancelUpload(uploadId);
+    this.#emit("mode:changed", { mode, by });
+  }
+
+  uploadFile(file: File): string {
+    const uploadId = `up-${randomId()}`;
+
+    if (this.#mode !== "relay") {
+      this.#fail(uploadId, "房间现在是直连模式,不接受上传");
+      return uploadId;
+    }
+    if (file.size > MOCK_MAX_FILE) {
+      this.#fail(uploadId, "单个文件不能超过 2 GB,服务器拒绝了这次上传");
+      return uploadId;
+    }
+
+    const upload: Upload = {
+      uploadId,
+      file,
+      sent: 0,
+      baseBps: 2.4 * 1024 * 1024,
+      timer: 0,
+    };
+
+    upload.timer = window.setInterval(() => {
+      const jitter = 0.7 + Math.random() * 0.6;
+      const bps = upload.baseBps * jitter;
+      upload.sent = Math.min(file.size, upload.sent + (bps * TICK_MS) / 1000);
+
+      this.#emit("relay:progress", {
+        uploadId,
+        sent: Math.round(upload.sent),
+        total: file.size,
+        bps: Math.round(bps),
+      });
+
+      if (upload.sent >= file.size) {
+        this.cancelUpload(uploadId); // 只是停表,下面立刻广播落地
+        this.#addRelayFile({
+          name: file.name,
+          size: file.size,
+          mime: file.type || "application/octet-stream",
+          from: this.#self?.id ?? "self",
+        });
+      }
+    }, TICK_MS);
+
+    this.#uploads.set(uploadId, upload);
+    return uploadId;
+  }
+
+  cancelUpload(uploadId: string): void {
+    const upload = this.#uploads.get(uploadId);
+    if (!upload) return;
+    window.clearInterval(upload.timer);
+    this.#uploads.delete(uploadId);
+  }
+
+  removeRelayFile(id: string): void {
+    if (!this.#relayFiles.delete(id)) return;
+    // 真服务器会把删除广播回来(包括操作者本人),这里照样回放
+    this.#emit("relay:removed", { id, by: this.#self?.id ?? "self" });
+  }
+
+  relayDownloadUrl(id: string): string {
+    return `/api/rooms/${this.#room ?? "MOCK"}/files/${id}?token=mock-token`;
+  }
+
+  #addRelayFile(init: Omit<RelayFile, "id" | "at">): void {
+    const file: RelayFile = { ...init, id: `rf-${randomId()}`, at: Date.now() };
+    this.#relayFiles.set(file.id, file);
+    this.#emit("relay:added", { file });
+  }
+
+  /** 上传失败要有中文原因;异步发出,好让调用方先拿到 uploadId */
+  #fail(uploadId: string, reason: string): void {
+    this.#later(() => this.#emit("relay:failed", { uploadId, reason }), 240);
   }
 
   #startSim(init: {
@@ -421,6 +569,7 @@ export class MockEngine implements Engine {
     for (const id of this.#timers) window.clearTimeout(id);
     this.#timers.clear();
     for (const batchId of [...this.#sims.keys()]) this.#stopSim(batchId);
+    for (const uploadId of [...this.#uploads.keys()]) this.cancelUpload(uploadId);
   }
 
   destroy(): void {

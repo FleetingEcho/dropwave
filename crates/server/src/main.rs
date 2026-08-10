@@ -24,6 +24,12 @@ async fn main() -> anyhow::Result<()> {
         .context("DROPWAVE_ADDR 不是合法的监听地址")?;
 
     let hub = Arc::new(Hub::new());
+    // 启动即清空上传目录:上次进程崩溃留下的孤儿文件只能在这里回收(§8.7 第 3 条)
+    match hub.relay_store().purge_all() {
+        Ok(n) if n > 0 => tracing::warn!(count = n, "启动清理:回收了上次遗留的中转文件"),
+        Ok(_) => {}
+        Err(err) => tracing::error!(%err, "启动清理上传目录失败,上传模式可能不可用"),
+    }
     // 后台 TTL 回收任务
     let sweeper = hub.spawn_sweeper();
 

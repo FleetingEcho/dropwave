@@ -11,14 +11,23 @@ export function DropPanel({
   onFiles,
   armed,
   disabled,
+  tone = "neon",
+  title,
+  hint,
   className,
 }: {
   onFiles: (files: File[]) => void;
   /** 正在拖拽悬停 */
   armed: boolean;
   disabled?: boolean;
+  /** 上传模式用洋红,暗示「这条路径不一样」 */
+  tone?: "neon" | "active";
+  /** 覆盖默认标题(上传模式下语义不同) */
+  title?: string;
+  hint?: string;
   className?: string;
 }) {
+  const relay = tone === "active";
   const fileInput = useRef<HTMLInputElement>(null);
   const dirInput = useRef<HTMLInputElement>(null);
 
@@ -37,7 +46,7 @@ export function DropPanel({
     <section
       className={cn(
         "glass relative flex flex-col items-center gap-4 rounded-2xl border-dashed px-6 py-8 text-center transition-colors sm:py-10",
-        armed && "border-neon/70 bg-neon/5",
+        armed && (relay ? "border-active/70 bg-active/5" : "border-neon/70 bg-neon/5"),
         disabled && "opacity-60",
         className,
       )}
@@ -45,7 +54,7 @@ export function DropPanel({
       <span
         className={cn(
           "grid size-11 place-items-center rounded-xl bg-surface-2 text-fg-muted transition-colors",
-          armed && "bg-neon/15 text-neon",
+          armed && (relay ? "bg-active/15 text-active" : "bg-neon/15 text-neon"),
         )}
       >
         <Upload className="size-5" aria-hidden />
@@ -53,10 +62,14 @@ export function DropPanel({
 
       <div>
         <p className="text-[15px] font-medium">
-          {armed ? "松手就开始传" : "把文件拖到页面上"}
+          {armed
+            ? relay
+              ? "松手就开始上传"
+              : "松手就开始传"
+            : (title ?? "把文件拖到页面上")}
         </p>
         <p className="mt-1 text-[13px] text-fg-muted">
-          房间里所有设备会同时收到。也可以直接粘贴文件或文字。
+          {hint ?? "房间里所有设备会同时收到。也可以直接粘贴文件或文字。"}
         </p>
       </div>
 

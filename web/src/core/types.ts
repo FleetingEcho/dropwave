@@ -110,7 +110,7 @@ export type ServerMsg =
   | { t: "ice_servers"; servers: IceServer[] }
   | { t: "mode_changed"; mode: RoomMode; by: PeerId }
   | { t: "relay_file_added"; file: RelayFile }
-  | { t: "relay_file_removed"; id: string }
+  | { t: "relay_file_removed"; id: string; by: PeerId }
   | { t: "error"; code: ErrorCode; message: string }
   | { t: "pong" };
 
@@ -183,11 +183,12 @@ export interface EngineEvents {
   "text:received": { from: PeerId; id: string; body: string; at: number };
 
   // ── 上传模式(PROTOCOL.md §8)──
-  "mode:changed": { mode: RoomMode; by: PeerId };
+  /** `by` 为 null 表示这是加入房间时同步到的既有状态,不是谁刚切的 */
+  "mode:changed": { mode: RoomMode; by: PeerId | null };
   /** 上传进度,同样节流到 PROGRESS_HZ */
   "relay:progress": { uploadId: string; sent: number; total: number; bps: number };
   "relay:added": { file: RelayFile };
-  "relay:removed": { id: string };
+  "relay:removed": { id: string; by: PeerId };
   "relay:failed": { uploadId: string; reason: string };
 }
 
