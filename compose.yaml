@@ -1,0 +1,69 @@
+# DropWave —— Ubuntu server 上的部署编排(docker compose)。
+#
+# 这台机器的既有拓扑(部署前勘察所得):
+#   - Caddy 本身是容器 tanwords-caddy-1,挂在 bridge 网络 tanwords_default
+#     (172.18.0.0/16, 网关 172.18.0.1),独占 80/443
+#   - 没有域名,对外是 https://66.42.65.52/(Let's Encrypt IP 证书)
+#   - 1 vCPU / 1GB 内存,与 tanwords 共用
+#
+# 为什么用 host 网络而不是 bridge + ports:
+#   turn.rs:77 的 RelayAddressGeneratorStatic 用 address: "0.0.0.0",
+#   每个中继分配由内核挑一个临时 UDP 端口。bridge 模式下这些端口没有
+#   发布规则 —— 症状很具魅惑性:TURN 日志显示启动成功、凭据校验也通过,
+#   但中继候选永远不通。host 网络让临时端口天然可达。
+#
+# 因为用了 host 网络,Caddy 容器不能用 127.0.0.1 找到本服务(那是它自己的
+# 回环),得走 bridge 网关 172.18.0.1。所以这里必须绑 0.0.0.0,
+# 对外的隔离交给 ufw(默认 deny incoming,只放行给 172.18.0.0/16)。
+
+services:
+  dropwave:
+    image: dropwave:latest
+    container_name: dropwave
+    restart: unless-stopped
+    network_mode: host
+
+    # 1GB 的机器上必须设上限,否则中转上传的突发流量可能把 tanwords 挤 OOM。
+    # Rust 服务常驻很小(空载 ~15MB),256MB 对 100 路并发中继也够用
+    # (turn.rs 头注释:每路中继常驻就是 64KB 级收发缓冲)。
+    mem_limit: 256m
+    memswap_limit: 512m
+    cpus: 0.75
+
+    environment:
+      # 绑 0.0.0.0 是为了让 Caddy 容器经 172.18.0.1 访问到;
+      # 公网侧由 ufw 拦截(没有 8080 的 allow 规则)。
+      DROPWAVE_ADDR: "0.0.0.0:8080"
+
+      # TURN。两者缺一即降级为纯 STUN(main.rs 会打日志说明)。
+      DROPWAVE_TURN_SECRET: "${DROPWAVE_TURN_SECRET:?请在 .env 里设置 TURN 共享密钥}"
+      DROPWAVE_PUBLIC_IP: "${DROPWAVE_PUBLIC_IP:?请在 .env 里设置服务器公网 IP}"
+      DROPWAVE_TURN_PORT: "3478"
+      DROPWAVE_TURN_REALM: "dropwave"
+
+      # 上传中转配额(relay.rs)。磁盘只剩 14G,且与 tanwords 共用,
+      # 这里显式收紧总量,别让中转把根分区写满。
+      DROPWAVE_UPLOAD_DIR: "/data/uploads"
+      DROPWAVE_MAX_FILE: "2147483648"    # 单文件 2 GiB
+      DROPWAVE_MAX_ROOM: "4294967296"    # 单房间 4 GiB
+      DROPWAVE_MAX_TOTAL: "8589934592"   # 全局 8 GiB
+
+      RUST_LOG: "info"
+
+    volumes:
+      # 中转文件是短命的(进程启动时 purge_all 会清空),用具名卷是为了
+      # 不把容器可写层撑大。
+      - dropwave-uploads:/data/uploads
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  dropwave-uploads:
+    name: dropwave-uploads

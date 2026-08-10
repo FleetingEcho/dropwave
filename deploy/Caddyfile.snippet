@@ -1,0 +1,46 @@
+# Let's Encrypt requires its short-lived (six-day) ACME profile for public
+# IP-address certificates. Caddy renews these certificates automatically.
+{
+	# TLS clients commonly omit SNI when connecting to a literal IP.
+	default_sni {$TANWORDS_PUBLIC_HOST}
+}
+
+{$TANWORDS_PUBLIC_HOST} {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory {
+			profile shortlived
+		}
+	}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+	}
+
+	# ── DropWave(子路径挂载)────────────────────────────────────────
+	# 这台机器没有域名,根路径已被 tanwords 占用,所以 DropWave 挂在
+	# /dropwave 下。handle_path 会剥掉前缀再转发,后端因此始终按根路径
+	# 提供服务(/ws、/api/rooms/…、/assets/…),服务端代码零改动 ——
+	# 前缀只存在于两个地方:前端构建产物(vite base=/dropwave/)和这里。
+	#
+	# 172.18.0.1 是 tanwords_default 这张 bridge 网络的网关,即宿主机。
+	# DropWave 用 host 网络运行(TURN 中继要用内核分配的临时 UDP 端口,
+	# bridge 模式下发布不了),所以不能用服务名寻址,只能走网关 IP。
+	# ⚠️ 若 tanwords_default 网络被重建且换了网段,这个 IP 要跟着改。
+	redir /dropwave /dropwave/
+	handle_path /dropwave/* {
+		reverse_proxy 172.18.0.1:8080 {
+			# 中转上传/下载是大文件流式传输;缓冲会吃满这台 1GB 机器的内存
+			flush_interval -1
+		}
+	}
+
+	# ── tanwords(原有服务,保持在根路径)──────────────────────────
+	handle {
+		reverse_proxy app:8740 {
+			# Flush SSE and AI streaming responses immediately.
+			flush_interval -1
+		}
+	}
+}

@@ -1,0 +1,19 @@
+# 构建产物 —— 镜像内会重新构建,带进去只会让 context 变大并污染缓存
+target/
+web/dist/
+web/node_modules/
+web/tsconfig.tsbuildinfo
+
+# 运行时数据(上传中转目录)
+data/
+
+.git/
+.gitignore
+.DS_Store
+*.log
+
+# 部署文件本身不参与镜像构建
+Dockerfile
+.dockerignore
+compose.yaml
+deploy/

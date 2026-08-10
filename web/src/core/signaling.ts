@@ -8,6 +8,7 @@
  *  - 应用层 ping/pong 保活(25s),避免中间代理掐掉空闲连接
  */
 
+import { withBase } from "./base-path";
 import type { ClientMsg, DeviceKind, ServerMsg } from "./types";
 
 type MsgOf<K extends ServerMsg["t"]> = Extract<ServerMsg, { t: K }>;
@@ -246,11 +247,11 @@ export class Signaling {
   }
 }
 
-/** 同源 `/ws`,http→ws / https→wss */
+/** 同源 `/ws`(带部署前缀),http→ws / https→wss */
 export function defaultWsUrl(): string {
   const loc = globalThis.location;
   const proto = loc.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${loc.host}/ws`;
+  return `${proto}//${loc.host}${withBase("/ws")}`;
 }
 
 const SERVER_TAGS = new Set<ServerMsg["t"]>([

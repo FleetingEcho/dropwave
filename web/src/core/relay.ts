@@ -6,6 +6,7 @@
  * 房间状态、模式切换、事件广播全部在 engine.ts 里。
  */
 
+import { withBase } from "./base-path";
 import { RateMeter, Throttle } from "./flow";
 import { PROGRESS_HZ } from "./types";
 
@@ -52,7 +53,9 @@ export function httpOriginFromWs(wsUrl?: string): string {
 
 /** `POST /api/rooms/{code}/files` */
 export function uploadUrl(origin: string, roomCode: string): string {
-  return `${origin}/api/rooms/${encodeURIComponent(roomCode)}/files`;
+  return `${origin}${withBase("/api/rooms")}/${encodeURIComponent(
+    roomCode,
+  )}/files`;
 }
 
 /**
@@ -68,7 +71,7 @@ export function downloadUrl(
   fileId: string,
   token: string,
 ): string {
-  const path = `${origin}/api/rooms/${encodeURIComponent(
+  const path = `${origin}${withBase("/api/rooms")}/${encodeURIComponent(
     roomCode,
   )}/files/${encodeURIComponent(fileId)}`;
   return `${path}?token=${encodeURIComponent(token)}`;
@@ -242,7 +245,7 @@ export async function removeRelayFile(
   token: string,
   origin: string = httpOriginFromWs(),
 ): Promise<void> {
-  const url = `${origin}/api/rooms/${encodeURIComponent(
+  const url = `${origin}${withBase("/api/rooms")}/${encodeURIComponent(
     roomCode,
   )}/files/${encodeURIComponent(fileId)}`;
   let res: Response;
